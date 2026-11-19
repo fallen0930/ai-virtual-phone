@@ -49,13 +49,15 @@ export function writePwaDisplayPreference(preference: PwaDisplayPreference) {
   window.dispatchEvent(new CustomEvent(PWA_DISPLAY_MODE_CHANGED_EVENT, { detail: preference }));
 }
 
-/** Preserve the upstream default: mobile browsers request fullscreen unless Edge or explicitly disabled. */
+/** 默认口径：移动端浏览器一律请求全屏（Edge 不再例外），除非 cookie 偏好显式关闭。
+ *  Edge UA 一刀切排除于 2026-11-18 移除：她的日常浏览器就是 Edge 安卓，这道排除让她真机
+ *  永远请求不到沉浸全屏（2026-10-20「Edge 不让我们进沉浸全屏」的结论，实为这道闸 +
+ *  「锁不住即退全屏」那道闸合起来的误判）。requestFullscreen 本身被拒已有 catch 兜底
+ *  保持浏览器态，不需要靠 UA 排除来防。 */
 export function shouldRequestPwaFullscreen(): boolean {
-  if (typeof document === "undefined" || typeof navigator === "undefined") return false;
+  if (typeof document === "undefined") return false;
   const preference = readPwaDisplayPreference(document.cookie);
-  if (preference === "standalone") return false;
-  if (preference === "fullscreen") return true;
-  return !/Edg/i.test(navigator.userAgent);
+  return preference !== "standalone";
 }
 
 /** ── 「全屏与方向锁」用户可选策略 ──
@@ -63,7 +65,9 @@ export function shouldRequestPwaFullscreen(): boolean {
  *  而不少国产壳接受全屏却拒绝锁方向（2026-10-20 真机日志实测），于是全屏变成了
  *  "画面躺倒 + 连地址栏都没有"。默认口径是"锁不住就退回浏览器态"——竖屏可用优先。
  *  这里给设置面板留出反悔的口子：
- *  - auto   默认。请求全屏，锁得住才留；锁不住立刻退出全屏（露地址栏但绝不躺倒）。
+ *  - auto   默认。请求全屏；锁得住方向就锁上更稳；锁被拒也留在沉浸里——"拒锁但实际不转横"
+ *          的壳（她这台 Edge 真机）因此能保住全屏；真转横由横屏看门狗退出全屏并判死
+ *          （本次会话不再请求全屏，不来回抖）。
  *  - always 沉浸优先。锁不住也留在全屏里，方向交给浏览器自己（横屏风险自负）。
  *  - never  从不请求全屏。一定竖屏，代价是浏览器界面一直在。
  *  存 localStorage 而不是 cookie：这是纯端上的显示策略，不参与 manifest 计算
@@ -125,6 +129,10 @@ function isViewportLandscape(): boolean {
  *  - unsupported：没有该 API 或被拒——这台设备用全屏换不来竖屏，别再请求 */
 export type PortraitLockState = "unknown" | "locked" | "unsupported";
 let portraitLockState: PortraitLockState = "unknown";
+/** 横屏看门狗的判死记录：全屏且没锁住方向时**真的转横过**、被迫退出全屏。auto 口径下
+ *  本次会话不再请求全屏（免得 进入→转横→退出 来回抖）。与 portraitLockState 分开记账：
+ *  "锁被拒"不等于"全屏不能用"——拒锁但保持竖屏的壳照样该留在沉浸全屏里（2026-11-18 口径）。 */
+let fullscreenVetoed = false;
 let landscapeWatchdogBound = false;
 
 export function getPortraitLockState(): PortraitLockState {
@@ -161,28 +169,28 @@ async function exitFullscreenQuietly(): Promise<void> {
   }
 }
 
-/** 借一次用户手势确认"全屏 + 竖屏"能不能同时成立：能就留全屏，不能就退回浏览器态。
- *  调用点都在 click 里，requestFullscreen / orientation.lock 需要的用户激活是够的。
- *  策略为 always（沉浸优先）时，锁不住也留在全屏里——那是用户在设置里明确选的取舍。 */
+/** 全屏态下尝试锁竖屏并**把结果如实返回/记账**。
+ *  2026-11-18 口径改动：auto 下锁被拒**不再立刻退出全屏**——那会把"拒锁但实际不转横"的壳
+ *  （她这台 Edge 真机）永远踢出沉浸态，主屏回到矮视口被裁/重叠。真"全屏+转横"由横屏看门狗
+ *  兜底：侦测到转横就退出全屏并判死，退回竖屏可用。always 语义不变：用户自愿承担横屏换沉浸。 */
 async function securePortraitInsideFullscreen(): Promise<void> {
   const locked = await tryLockPortrait();
-  const immersiveFirst = readImmersiveFullscreenPolicy() === "always";
   portraitLockState = locked ? "locked" : "unsupported";
-  if (!locked && !immersiveFirst) await exitFullscreenQuietly();
 }
 
 /** 全屏态下视口转横的兜底：连 screen.orientation.lock 报成功却仍然转横的壳
- *  （"接受但不生效"那一种），也不能让她停在没法用的画面里。退出全屏后壳一般会转回竖屏。
- *  退一次就把状态判死，免得下一次点击又请求全屏→又转横→又退，来回抖。
+ *  （"接受但不生效"那一种），以及拒锁后留在全屏里却真转横的壳（2026-11-18 起 auto 也
+ *  会留在全屏里，这条就是它们的退路），都不能让她停在没法用的画面里。退出全屏后壳一般会
+ *  转回竖屏。退一次就把判死记录写上，免得下一次点击又请求全屏→又转横→又退，来回抖。
  *  只服务于默认口径：always 是用户自愿承担横屏换沉浸，never 本来就不会在全屏里。 */
 function bindLandscapeWatchdog(): void {
   if (typeof window === "undefined" || landscapeWatchdogBound) return;
   landscapeWatchdogBound = true;
   const onMaybeLandscape = () => {
     if (readImmersiveFullscreenPolicy() !== "auto") return;
-    if (portraitLockState === "unsupported") return;
+    if (fullscreenVetoed) return;
     if (!document.fullscreenElement || !isViewportLandscape()) return;
-    portraitLockState = "unsupported";
+    fullscreenVetoed = true;
     void exitFullscreenQuietly();
   };
   window.addEventListener("orientationchange", onMaybeLandscape);
@@ -192,11 +200,12 @@ function bindLandscapeWatchdog(): void {
   window.addEventListener(IMMERSIVE_POLICY_CHANGED_EVENT, (event) => {
     const detail = (event as CustomEvent<string>).detail;
     portraitLockState = "unknown";
+    fullscreenVetoed = false;
     if (detail === "never" && document.fullscreenElement) void exitFullscreenQuietly();
   });
 }
 
-/** 沉浸全屏请求：偏好关闭、策略选了"从不全屏"、本机已证明锁不住竖屏、
+/** 沉浸全屏请求：偏好关闭、策略选了"从不全屏"、本机已被看门狗判死（全屏必转横）、
  *  或视口本来就是横向的都不请求；已经在全屏里则用来补锁（上一次进入时可能还没走到这一步）。 */
 export function requestMobileImmersiveFullscreen(): void {
   if (typeof document === "undefined") return;
@@ -205,7 +214,7 @@ export function requestMobileImmersiveFullscreen(): void {
   const policy = readImmersiveFullscreenPolicy();
   if (policy === "never") return;
   // 判死只对默认口径生效：always 是"无论如何都要沉浸"，每次点击都该继续试。
-  if (policy !== "always" && portraitLockState === "unsupported") return;
+  if (policy !== "always" && fullscreenVetoed) return;
   if (isViewportLandscape()) {
     // 僵局的入口：进来就已经是横屏全屏（旧版本留下的状态），用这次手势把它拉回竖屏。
     if (document.fullscreenElement) void securePortraitInsideFullscreen();

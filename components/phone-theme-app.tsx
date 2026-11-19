@@ -578,8 +578,8 @@ export function PhoneThemeApp({
               <span style={{ fontSize: "calc(13px*var(--app-text-scale,1))", color: "var(--c-text)" }}>{"全屏与方向锁"}</span>
             </div>
             {/* 三态而不是开关：全屏和"锁得住方向"是绑在一起的——只有进了全屏，浏览器才允许
-                网页锁方向；而部分国产壳接受全屏却拒绝锁方向，全屏就变成了"画面躺倒 + 连地址栏都没有"。
-                默认口径按能不能锁住自动决定，另外两态把取舍交回用户手里。 */}
+                网页锁方向。2026-11-18 起自动态不再"锁不住就退全屏"：拒锁但保持竖屏的壳
+                （她的 Edge 真机）留在沉浸里，真转横由看门狗退出全屏兜底。 */}
             <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
               {([
                 { value: "auto", label: "自动" },
@@ -595,7 +595,7 @@ export function PhoneThemeApp({
                       setImmersivePolicy(opt.value);
                       writeImmersiveFullscreenPolicy(opt.value);
                       onNotice(opt.value === "auto"
-                        ? "已设为自动：锁得住方向才保持沉浸全屏，锁不住就自动退回浏览器界面（不会躺倒）"
+                        ? "已设为自动：会请求沉浸全屏；锁得住方向就锁上更稳，锁不住也保持沉浸，真被转成横屏会自动退出全屏回竖屏"
                         : opt.value === "always"
                           ? "已设为总是全屏：一直保持沉浸，方向交给浏览器自己决定（可能被转成横屏）"
                           : "已设为从不全屏：一定保持竖屏，代价是浏览器地址栏一直在");
@@ -617,7 +617,7 @@ export function PhoneThemeApp({
               })}
             </div>
             <p style={{ fontSize: "calc(11px*var(--app-text-scale,1))", color: "var(--c-icon)", lineHeight: 1.4 }}>
-              {"网页要锁住竖屏，必须先拿到全屏权限，所以这两件事只能一起要或一起不要。自动＝锁得住方向的浏览器保持沉浸全屏，锁不住的自动退回浏览器界面（宁可露地址栏也不能躺倒）；总是全屏＝一直保持沉浸，横屏风险由浏览器决定；从不全屏＝一定竖屏，但地址栏一直在。选错了当场生效，不用重新加载。"}
+              {"网页要锁住竖屏，必须先拿到全屏权限，所以这两件事只能一起要或一起不要。自动＝总是请求沉浸全屏，锁得住方向就锁上更稳，锁不住的壳也保持沉浸，画面真被转成横屏时自动退出全屏回竖屏、并且这次会话不再强求全屏；总是全屏＝一直保持沉浸，横屏风险由浏览器决定；从不全屏＝一定竖屏，但地址栏一直在。选错了当场生效，不用重新加载。"}
             </p>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
               <span style={{ fontSize: "calc(13px*var(--app-text-scale,1))", color: "var(--c-text)" }}>{"顶部偏移"}</span>

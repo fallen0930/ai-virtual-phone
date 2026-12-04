@@ -31,6 +31,7 @@ import { formatShoppingPaymentRequestHistory } from "@/lib/shopping-payment-requ
 import { toCustomAppIconId } from "@/lib/custom-app-types";
 import { ChatPluginSlot } from "@/components/chat/chat-plugin-slot";
 import { CHAT_PLUGIN_SLOTS_CHANGED_EVENT, getChatPluginRuntime } from "@/lib/chat-plugin-runtime";
+import { BlockCopyButton, CopyableBlock, frameCopyText } from "@/components/chat/copyable-block";
 
 interface MessageBubbleProps {
     msg: ChatMessage;
@@ -346,6 +347,10 @@ function ChatHtmlInlineFrame({
         return () => window.removeEventListener("message", handler);
     }, [onActionSelect]);
 
+    // 卡片是个内滚的框，跟代码块一样只能整条复制。取 iframe 里真正看得见的文字，
+    // 读不到（还没加载完）才退回从源码抠纯文本——都不该复制整段 HTML。
+    const readFrameText = useCallback(() => frameCopyText(iframeRef.current, html), [html]);
+
     return (
         <div className="chat-html-inline" data-chat-html-inline="" data-variant={variant}>
             <iframe
@@ -355,6 +360,7 @@ function ChatHtmlInlineFrame({
                 title="AI 生成互动内容"
                 style={{ height }}
             />
+            <BlockCopyButton getText={readFrameText} />
             {allowFullscreen ? (
                 <button
                     type="button"
@@ -467,10 +473,19 @@ const MARKDOWN_COMPONENTS = {
     ),
     li: ({ node, ...props }: any) => <li {...props} />,
     blockquote: ({ node, ...props }: any) => <blockquote {...props} />,
+    // 围栏代码块：以前是裸 <pre>，靠 animations.css 的 `.chat-markdown>*` 拿到横向滚动，
+    // 看着像个文本框，复制却只能整条消息一起走。包一层，按钮贴着块、块内可选中。
+    pre: ({ node, children, ...props }: any) => (
+        <CopyableBlock className="chat-copy-block--pre">
+            <pre {...props}>{children}</pre>
+        </CopyableBlock>
+    ),
     table: ({ node, ...props }: any) => (
-        <div className="chat-markdown-table-wrap">
-            <table {...props} />
-        </div>
+        <CopyableBlock className="chat-copy-block--table">
+            <div className="chat-markdown-table-wrap">
+                <table {...props} />
+            </div>
+        </CopyableBlock>
     ),
     a: ({ node, ...props }: any) => <a className="chat-markdown-link" target="_blank" rel="noreferrer" {...props} />,
     user: ({ node, ...props }: any) => <span className="rm-user" {...props} />,

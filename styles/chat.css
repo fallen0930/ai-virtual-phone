@@ -3128,6 +3128,69 @@
   background: rgba(127, 144, 164, 0.08);
 }
 
+/* ── 块级复制：代码块 / 表格 / AI 互动卡片 ── */
+/* 她报这些块「能滑但只能整条复制」。这里让每一块自成复制单位。 */
+.chat-copy-block {
+  position: relative;
+  max-width: 100%;
+  min-width: 0;
+}
+/* animations.css 的 `.chat-markdown>* { overflow-x:auto }` 会把这一层包裹也变成滚动容器，
+   绝对定位的复制键就会跟着内容一起横滑跑掉。滚动改由内层负责，外层必须放开。 */
+.chat-markdown > .chat-copy-block {
+  overflow: visible;
+}
+.chat-copy-block-content {
+  max-width: 100%;
+  overflow-x: auto;
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+  /* 气泡整体 user-select:none + 长按 preventDefault；块内要能只选半句就得放开 */
+  -webkit-user-select: text;
+  user-select: text;
+}
+.chat-copy-block-content::-webkit-scrollbar {
+  display: none;
+}
+.chat-copy-block-content > pre {
+  margin: 0;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.chat-copy-block-btn {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 3;
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--c-card) 78%, transparent);
+  color: var(--c-text);
+  opacity: 0.85;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.10);
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.chat-copy-block-btn:active {
+  opacity: 1;
+  transform: scale(0.94);
+}
+/* 互动卡片右上角已有全屏键，复制键贴它左边；offline 档没有全屏键，回到角上 */
+.chat-html-inline .chat-copy-block-btn {
+  top: 6px;
+  right: 38px;
+}
+.chat-html-inline[data-variant="offline"] .chat-copy-block-btn {
+  right: 6px;
+}
+
 /* ── Bilingual text block ── */
 .chat-bilingual-block {
   display: flex;

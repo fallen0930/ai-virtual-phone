@@ -144,7 +144,8 @@ export type RegexConfig = SettingItemMeta & {
 // --- ApiConfig (migrated from api-settings.tsx) ---
 
 /**
- * API 计价方式（单价由用户手写，本项目不做任何价格推断）：
+ * API 计价方式（单价由用户手写；设置页选中模型时若名字里带价格会代填一次数字，
+ * 但计价方式一律由她自己选，见 lib/model-price-hint）：
  * - per_call      按次：每调用一次扣 amount
  * - per_1k_tokens 按量：每 1K token 扣 amount
  * - manual        仅参考：记一笔时只把 amount 当默认值带出来，实际金额由用户填

@@ -27,6 +27,7 @@ import { ConfirmDialog } from "@/components/ui/modal";
 import { Toggle, Input } from "@/components/ui/form";
 import { Alert } from "@/components/ui/feedback";
 import { determineBaseUrl, simpleLLMCall } from "@/lib/api-helpers";
+import { priceHintPatch, shouldAutoFetchModels } from "@/lib/model-price-hint";
 import { downloadFile, isIOSBrowser, isAndroidBrowser } from "@/lib/download-utils";
 
 const DEFAULT_CONFIGS: ApiConfig[] = [
@@ -74,6 +75,21 @@ export function ApiSettings() {
     // 不能边打字边把 "0." / "0.00" 转成数字再回显（会被压成 "0" 打断输入）
     const [pricingAmountDrafts, setPricingAmountDrafts] = useState<Record<string, string>>({});
 
+    // 选中模型时从名字里认出单价的提示（config id → 识别出的单价），她手改单价或关弹窗即消失
+    const [priceHintNotice, setPriceHintNotice] = useState<Record<string, number>>({});
+    // 自动拉取只在「新建弹窗刚打开」那一刻判定一次，之后不再补拉：
+    // 她是一个字符一个字符粘 Key 的，边粘边拉只会拿半截 Key 去撞 401。
+    const autoFetchedIdsRef = useRef<Set<string>>(new Set());
+
+    const clearPriceHint = useCallback((id: string) => {
+        setPriceHintNotice(prev => {
+            if (prev[id] === undefined) return prev;
+            const next = { ...prev };
+            delete next[id];
+            return next;
+        });
+    }, []);
+
     // Import / Export states
     const [importPending, setImportPending] = useState<{ file: File; presets: ApiConfig[]; presetCount: number } | null>(null);
     const [importMode, setImportMode] = useState<"overwrite" | "append">("append");
@@ -113,13 +129,18 @@ export function ApiSettings() {
     }, []);
 
     const addConfig = useCallback((groupId?: string) => {
+        // 同一文件夹内已有 API 时，继承第一个的 baseUrl 和 apiKey，省去重复粘贴
+        const sibling = groupId
+            ? configs.find(c => (c.groupId || "") === groupId)
+            : undefined;
         const newConfig: ApiConfig = {
             id: `config-${Date.now()}`,
             name: "新配置",
             groupId: groupId || "",
-            provider: "Custom",
-            apiKey: "",
-            defaultModel: "",
+            provider: sibling?.provider || "Custom",
+            apiKey: sibling?.apiKey || "",
+            baseUrl: sibling?.baseUrl,
+            defaultModel: sibling?.defaultModel || "",
             enableNativeTools: true,
             enableImageRecognition: false,
             enableImageGeneration: false,
@@ -189,6 +210,8 @@ export function ApiSettings() {
         const newFetchedModels = { ...fetchedModels };
         delete newFetchedModels[id];
         setFetchedModels(newFetchedModels);
+        clearPriceHint(id);
+        autoFetchedIdsRef.current.delete(id);
 
         const newTestResults = { ...testResult };
         delete newTestResults[id];
@@ -334,9 +357,13 @@ export function ApiSettings() {
 
     // Use unified determineBaseUrl from api-helpers
 
-    const fetchModels = async (config: ApiConfig) => {
+    const fetchModels = async (config: ApiConfig, options?: { silent?: boolean }) => {
+        // silent：新建弹窗自动拉取时用，失败不弹红色「拉取失败」条（她还没打算拉的时候不该挨一句报错）
+        const silent = options?.silent === true;
         setIsFetching(prev => ({ ...prev, [config.id]: true }));
-        setTestResult(prev => ({ ...prev, [config.id]: { success: false, message: "" } }));
+        if (!silent) {
+            setTestResult(prev => ({ ...prev, [config.id]: { success: false, message: "" } }));
+        }
 
         try {
             const baseUrl = determineBaseUrl(config);
@@ -379,12 +406,26 @@ export function ApiSettings() {
             setTestResult(prev => ({ ...prev, [config.id]: { success: true, message: `成功获取 ${modelNames.length} 个模型` } }));
         } catch (error: unknown) {
             const msg = error instanceof Error ? error.message : String(error);
-            setTestResult(prev => ({ ...prev, [config.id]: { success: false, message: `拉取失败: ${msg}` } }));
-            setFetchedModels(prev => ({ ...prev, [config.id]: [] }));
+            if (!silent) {
+                setTestResult(prev => ({ ...prev, [config.id]: { success: false, message: `拉取失败: ${msg}` } }));
+                setFetchedModels(prev => ({ ...prev, [config.id]: [] }));
+            }
         } finally {
             setIsFetching(prev => ({ ...prev, [config.id]: false }));
         }
     };
+
+    // 新建方案时自动拉一次模型列表。同文件夹新建会继承 Key 和 Base URL（见 addConfig），
+    // 不自动拉的话她每次都要手点「拉取模型列表」才出下拉；没继承到地址时静默跳过。
+    // 判定与拉取都只发生在弹窗打开那一刻，由 autoFetchedIdsRef 守住一次。
+    useEffect(() => {
+        if (!editingId || !isNewConfig) return;
+        if (autoFetchedIdsRef.current.has(editingId)) return;
+        autoFetchedIdsRef.current.add(editingId);
+        const config = configs.find(c => c.id === editingId);
+        if (!config || !shouldAutoFetchModels(config)) return;
+        void fetchModels(config, { silent: true });
+    }, [editingId, isNewConfig, configs]);
 
     const testConnection = async (config: ApiConfig) => {
         if (!config.defaultModel) {
@@ -670,9 +711,9 @@ export function ApiSettings() {
                 <div className="modal-overlay modal-overlay-bottom">
                     <div className="modal-sheet" data-ui="modal-sheet">
                         <div className="modal-header" data-ui="modal-header">
-                            <button onClick={() => { if (isNewConfig && editingId) removeConfig(editingId); setIsNewConfig(false); setEditingId(null); }} className="modal-header-btn modal-header-btn-muted"><X size={18} /></button>
+                            <button onClick={() => { if (isNewConfig && editingId) removeConfig(editingId); else if (editingId) clearPriceHint(editingId); setIsNewConfig(false); setEditingId(null); }} className="modal-header-btn modal-header-btn-muted"><X size={18} /></button>
                             <span className="modal-header-title">{isNewConfig ? "添加配置" : "编辑配置"}</span>
-                            <button onClick={() => { setIsNewConfig(false); setEditingId(null); }} className="modal-header-btn modal-header-btn-action"><Check size={18} /></button>
+                            <button onClick={() => { if (editingId) clearPriceHint(editingId); setIsNewConfig(false); setEditingId(null); }} className="modal-header-btn modal-header-btn-action"><Check size={18} /></button>
                         </div>
 
                         <div className="modal-body hide-scrollbar flex flex-col gap-4 pb-10" data-ui="modal-body">
@@ -765,7 +806,23 @@ export function ApiSettings() {
                                                 {fetchedModels[config.id] && fetchedModels[config.id].length > 0 ? (
                                                     <select
                                                         value={config.defaultModel}
-                                                        onChange={(e) => updateConfig(config.id, { defaultModel: e.target.value })}
+                                                        onChange={(e) => {
+                                                            const modelId = e.target.value;
+                                                            const patch = priceHintPatch(modelId, config.pricing);
+                                                            if (!patch) {
+                                                                updateConfig(config.id, { defaultModel: modelId });
+                                                                return;
+                                                            }
+                                                            // 名字里带价格（如 `claude-sonnet-4-0.01`）就顺手填进单价，
+                                                            // 只改数字、不动她选的计价方式
+                                                            setPricingAmountDrafts(prev => {
+                                                                const next = { ...prev };
+                                                                delete next[config.id];
+                                                                return next;
+                                                            });
+                                                            setPriceHintNotice(prev => ({ ...prev, [config.id]: patch.pricing.amount }));
+                                                            updateConfig(config.id, { defaultModel: modelId, ...patch });
+                                                        }}
                                                         className="ui-select flex-1"
                                                     >
                                                         <option value="">请选择模型...</option>
@@ -810,6 +867,7 @@ export function ApiSettings() {
                                                 inputMode="decimal"
                                                 value={pricingAmountDrafts[config.id] ?? (config.pricing ? String(config.pricing.amount) : "")}
                                                 onChange={(e) => {
+                                                    clearPriceHint(config.id);
                                                     // 只留数字和小数点，且只保留第一个小数点
                                                     const raw = e.target.value.replace(/[^0-9.]/g, "");
                                                     const firstDot = raw.indexOf(".");
@@ -836,6 +894,11 @@ export function ApiSettings() {
                                                 placeholder="例如 0.001"
                                             />
                                             <span className="menu-desc ml-1">当前：{pricingLabel(config.pricing)}</span>
+                                            {priceHintNotice[config.id] !== undefined && (
+                                                <span className="menu-desc ml-1">
+                                                    已按模型名把单价填成 {priceHintNotice[config.id]}，计价方式没动；不对就直接改这里
+                                                </span>
+                                            )}
                                         </div>
 
                                         <div className="flex gap-3 mt-1">

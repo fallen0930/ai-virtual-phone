@@ -42,9 +42,13 @@ import {
     getApiAccount,
     isAccountLow,
     loadAccounts,
-    pricingLabel,
 } from "@/lib/api-accounts";
 import { ApiAccountPanel } from "@/components/settings/api-account-panel";
+import { ApiModelPicker } from "@/components/api-model-picker";
+import { API_MODEL_SWITCHED_EVENT } from "@/lib/api-model-switcher";
+import { ApiPricingQuickEdit } from "@/components/api-pricing-quick-edit";
+import { ApiStreamingQuickToggle } from "@/components/api-streaming-quick-toggle";
+import { API_PRICING_UPDATED_EVENT } from "@/lib/api-pricing";
 import { useApiDrag } from "@/lib/use-api-drag";
 import { loadCharacters } from "@/lib/character-storage";
 import type { Character } from "@/lib/character-types";
@@ -134,6 +138,20 @@ export function QuickActionFloat() {
             if (prev && nextCharacters.some(character => character.id === prev)) return prev;
             return nextCharacters[0]?.id || "";
         });
+    }, []);
+
+    // 面板/徽章里切了某个 key 的模型 → 这里重新叠加覆盖，列表显示名同步跟上
+    useEffect(() => {
+        const onModelSwitch = () => setApiConfigs(loadApiConfigs());
+        window.addEventListener(API_MODEL_SWITCHED_EVENT, onModelSwitch);
+        return () => window.removeEventListener(API_MODEL_SWITCHED_EVENT, onModelSwitch);
+    }, []);
+
+    // 单价快调写入后 → 重新读配置，触发按钮上的单价显示跟上
+    useEffect(() => {
+        const onPricing = () => setApiConfigs(loadApiConfigs());
+        window.addEventListener(API_PRICING_UPDATED_EVENT, onPricing);
+        return () => window.removeEventListener(API_PRICING_UPDATED_EVENT, onPricing);
     }, []);
 
     useEffect(() => {
@@ -375,7 +393,9 @@ export function QuickActionFloat() {
 
     // 拖拽 API 到文件夹行 / 未分组行；落入后自动展开该文件夹，便于确认结果
     const handleDropApiToGroup = useCallback((configId: string, groupId: string) => {
-        setApiConfigs(moveApiConfigToGroup(configId, groupId));
+        // 分组工具返回的是原始配置；重新读一次才能保留「当前模型」覆盖
+        moveApiConfigToGroup(configId, groupId);
+        setApiConfigs(loadApiConfigs());
         if (groupId) setGroupCollapsedOverride(prev => ({ ...prev, [groupId]: false }));
     }, []);
 
@@ -571,22 +591,25 @@ export function QuickActionFloat() {
     const isPromptViewerActive = floatingDockEnabled && promptViewerEnabled && dockState.activeTool === "prompt-viewer";
 
     const renderApiOption = (api: ApiConfig) => (
-        <button
-            type="button"
-            key={api.id}
-            className="quick-action-option api-drag-source"
-            data-selected={currentSlot.apiConfigId === api.id}
-            disabled={characterDisabled}
-            onPointerDown={(event) => handleDragPointerDown(event, api)}
-            onClick={() => {
-                if (consumeSuppressedClick()) return;
-                updateApiConfig(api.id);
-            }}
-        >
-            <span>{api.name || api.defaultModel || api.provider}</span>
-            {api.pricing ? <em className="quick-action-option-price">{pricingLabel(api.pricing)}</em> : null}
-            {currentSlot.apiConfigId === api.id ? <Check size={15} /> : null}
-        </button>
+        <div className="quick-action-api-row" key={api.id}>
+            <button
+                type="button"
+                className="quick-action-option api-drag-source"
+                data-selected={currentSlot.apiConfigId === api.id}
+                disabled={characterDisabled}
+                onPointerDown={(event) => handleDragPointerDown(event, api)}
+                onClick={() => {
+                    if (consumeSuppressedClick()) return;
+                    updateApiConfig(api.id);
+                }}
+            >
+                <span>{api.name || api.defaultModel || api.provider}</span>
+                {currentSlot.apiConfigId === api.id ? <Check size={15} /> : null}
+            </button>
+            <ApiPricingQuickEdit config={api} variant="row" />
+            <ApiStreamingQuickToggle config={api} variant="row" />
+            <ApiModelPicker config={api} variant="row" />
+        </div>
     );
 
     const isHiddenBehind = isDual && !isQuickPrimary && !open && !dockState.isExpanded;

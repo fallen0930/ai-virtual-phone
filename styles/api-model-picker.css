@@ -1,0 +1,236 @@
+/* ── 模型快切（ApiModelPicker）──
+   浮层用 portal 挂到 body，避免被快捷面板 / 特调徽章的 overflow 裁切。
+   配色沿用现有深色半透明浮层口径。 */
+
+.amp-root {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    min-width: 0;
+    flex: none;
+}
+
+.amp-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    max-width: 100%;
+    padding: 2px 5px;
+    color: rgba(255, 255, 255, 0.82) !important;
+    background: rgba(255, 255, 255, 0.1);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 6px;
+    font-size: 10px;
+    line-height: 1.4;
+    cursor: pointer;
+    white-space: nowrap;
+}
+.amp-trigger:hover { background: rgba(255, 255, 255, 0.19); }
+.amp-trigger[data-active="true"] {
+    border-color: rgba(93, 202, 165, 0.6);
+    color: #8fe3c5 !important;
+}
+.amp-trigger-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.amp-dot {
+    flex: none;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: #5dcaa5;
+}
+.amp-chevron { flex: none; transition: transform 0.15s ease; }
+.amp-chevron.is-open { transform: rotate(180deg); }
+
+.amp-panel {
+    position: fixed;
+    z-index: 100000;
+    display: flex;
+    flex-direction: column;
+    max-height: 336px;
+    color: #ffffff !important;
+    background: rgba(18, 20, 26, 0.97) !important;
+    -webkit-backdrop-filter: blur(10px);
+    backdrop-filter: blur(10px);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 12px;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
+    font-size: 12px;
+    overflow: hidden;
+}
+.amp-panel-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 9px 6px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+.amp-panel-title { flex: none; font-weight: 600; font-size: 12px; }
+.amp-panel-sub {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+    color: rgba(255, 255, 255, 0.5) !important;
+}
+.amp-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: 21px;
+    height: 21px;
+    padding: 0;
+    color: rgba(255, 255, 255, 0.72) !important;
+    background: rgba(255, 255, 255, 0.1);
+    border: 0;
+    border-radius: 6px;
+    cursor: pointer;
+}
+.amp-icon-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.2); }
+.amp-icon-btn:disabled { opacity: 0.5; cursor: default; }
+
+.amp-search {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 7px 8px;
+    padding: 0 7px;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 7px;
+}
+.amp-search > svg { flex: none; color: rgba(255, 255, 255, 0.55) !important; }
+.amp-search input {
+    flex: 1;
+    min-width: 0;
+    height: 26px;
+    color: #ffffff !important;
+    background: transparent;
+    border: 0;
+    outline: none;
+    font-size: 11px;
+}
+.amp-search input::placeholder { color: rgba(255, 255, 255, 0.38) !important; }
+
+.amp-list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 0 6px 6px;
+    scrollbar-width: thin;
+}
+.amp-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    width: 100%;
+    padding: 6px 7px;
+    color: rgba(255, 255, 255, 0.86) !important;
+    background: transparent;
+    border: 0;
+    border-radius: 6px;
+    font-size: 11px;
+    font-family: var(--font-mono, ui-monospace, monospace);
+    text-align: left;
+    cursor: pointer;
+}
+.amp-item > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.amp-item > svg { flex: none; color: #5dcaa5 !important; }
+.amp-item:hover { background: rgba(255, 255, 255, 0.1); }
+.amp-item[data-selected="true"] { background: rgba(93, 202, 165, 0.16); color: #a5ecd0 !important; }
+
+.amp-error,
+.amp-empty,
+.amp-loading {
+    padding: 6px 10px 10px;
+    font-size: 11px;
+    line-height: 1.5;
+    color: rgba(255, 255, 255, 0.58) !important;
+}
+.amp-error { color: #ffb4a8 !important; }
+.amp-loading { display: flex; align-items: center; gap: 6px; }
+
+.amp-reset {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    width: 100%;
+    padding: 7px;
+    color: rgba(255, 255, 255, 0.72) !important;
+    background: rgba(255, 255, 255, 0.06);
+    border: 0;
+    border-top: 1px solid rgba(255, 255, 255, 0.1);
+    font-size: 11px;
+    cursor: pointer;
+}
+.amp-reset:hover { background: rgba(255, 255, 255, 0.14); }
+
+.amp-spin { animation: ampSpin 0.9s linear infinite; }
+@keyframes ampSpin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+    .amp-spin { animation: none; }
+    .amp-chevron { transition: none; }
+}
+
+/* 快捷面板是浅色底，触发按钮跟着反相，别照搬浮层的深色。
+   2026-12-08：一行塞名称 + 单价 + 模型三个控件，344px 的面板里名称列被压到只剩几个字，
+   模型名又被截到 15 个字符——中转站的名字开头全是 [AIS][次][0.03] 这种前缀，
+   截完正好只剩前缀，真正认得出模型的那截一个字都看不见。
+   改成两行：名称独占第一行，单价 / 模型 / 流式 走第二行，模型列吃掉剩余宽度。 */
+.quick-action-api-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+}
+.quick-action-api-row > .quick-action-option {
+    flex: 1 0 100%;
+    min-width: 0;
+}
+/* 第二行里模型这一列最吃字数，让它占满剩下的宽度 */
+.quick-action-api-row .amp-root {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+.quick-action-api-row .amp-trigger {
+    color: #2b3a3a !important;
+    background: rgba(255, 255, 255, 0.72);
+    border-color: rgba(19, 144, 133, 0.24);
+}
+.quick-action-api-row .amp-trigger:hover { background: #ffffff; }
+.quick-action-api-row .amp-trigger[data-active="true"] {
+    color: #0d7d6f !important;
+    border-color: #5dcaa5;
+}
+.quick-action-api-row .amp-dot { background: #139085; }
+
+/* 设置页里的受控用法：占满整行，右边留箭头 */
+.amp-root--form {
+    width: 100%;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+.amp-root--form .amp-trigger {
+    width: 100%;
+    justify-content: space-between;
+    font-size: 12px;
+    padding: 6px 8px;
+}
+.amp-root--form .amp-trigger-text { flex: 1; text-align: left; }
+
+/* 特调徽章里的入口 */
+.mix-mb-model-switch {
+    display: flex;
+    justify-content: flex-end;
+    padding-top: 4px;
+}

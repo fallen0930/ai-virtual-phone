@@ -19,6 +19,7 @@ import type {
     PromptOrderEntry,
 } from "./settings-types";
 import type { UserIdentity } from "@/components/settings/user-identity";
+import { applyModelOverride } from "./api-model-switcher";
 import { createBuiltinPreset, BUILTIN_PRESET_VERSION } from "./builtin-preset";
 import {
     NOVELAI_DEFAULT_MODEL,
@@ -640,7 +641,8 @@ function normalizeApiConfig(config: LegacyApiConfig): ApiConfig {
     };
 }
 
-export function loadApiConfigs(): ApiConfig[] {
+/** 读取原始配置（不套「当前模型」覆盖）。仅供设置页编辑与保存路径使用，避免临时选择被写回 defaultModel。 */
+export function loadApiConfigsRaw(): ApiConfig[] {
     if (typeof window === "undefined") return [];
     try {
         const raw = kvGet(API_CONFIGS_KEY);
@@ -650,6 +652,11 @@ export function loadApiConfigs(): ApiConfig[] {
     } catch {
         return [];
     }
+}
+
+/** 业务读取入口：叠加「当前模型」覆盖，让聊天 / 特调 / 卷宝等所有调用自动用上新模型。 */
+export function loadApiConfigs(): ApiConfig[] {
+    return loadApiConfigsRaw().map(applyModelOverride);
 }
 
 export function saveApiConfigs(configs: ApiConfig[]): void {

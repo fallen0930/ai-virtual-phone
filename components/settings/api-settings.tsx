@@ -1,10 +1,10 @@
 "use client";
 
 import { useState, useEffect, useCallback, useContext, useRef, type PointerEvent as ReactPointerEvent } from "react";
-import { Plus, RefreshCw, Rss, AlertCircle, FileEdit, Trash2, X, Check, Download, Upload, Loader2, Folder, FolderPlus, ChevronDown, ChevronRight, Wallet } from "lucide-react";
+import { Plus, RefreshCw, Rss, AlertCircle, FileEdit, Trash2, X, Check, Download, Upload, Loader2, Folder, FolderPlus, ChevronDown, ChevronRight, Wallet, Search } from "lucide-react";
 import { SettingsContext } from "../phone-settings-app";
 import type { ApiAccount, ApiConfig, ApiGroup, ApiPricingMode } from "@/lib/settings-types";
-import { loadApiConfigs, loadApiGroups, removeApiConfigReferences, saveApiConfigs } from "@/lib/settings-storage";
+import { loadApiConfigsRaw, loadApiGroups, removeApiConfigReferences, saveApiConfigs } from "@/lib/settings-storage";
 import { ApiAccountPanel } from "./api-account-panel";
 import {
     API_ACCOUNTS_UPDATED_EVENT,
@@ -29,6 +29,8 @@ import { Alert } from "@/components/ui/feedback";
 import { determineBaseUrl, simpleLLMCall } from "@/lib/api-helpers";
 import { priceHintPatch, shouldAutoFetchModels } from "@/lib/model-price-hint";
 import { downloadFile, isIOSBrowser, isAndroidBrowser } from "@/lib/download-utils";
+import { ApiModelPicker } from "@/components/api-model-picker";
+import { sortModelIds } from "@/lib/api-model-switcher";
 
 const DEFAULT_CONFIGS: ApiConfig[] = [
     {
@@ -98,9 +100,12 @@ export function ApiSettings() {
     const fileInputRef = useRef<HTMLInputElement | null>(null);
     const [importResult, setImportResult] = useState<{ success: boolean; message: string } | null>(null);
 
+    // Search / filter
+    const [searchQuery, setSearchQuery] = useState("");
+
     // Load from localStorage on mount
     useEffect(() => {
-        const loaded = loadApiConfigs();
+        const loaded = loadApiConfigsRaw();
         if (loaded.length > 0) {
             setConfigs(loaded);
         } else {
@@ -402,8 +407,10 @@ export function ApiSettings() {
             } else {
                 throw new Error("返回数据格式不符合预期");
             }
-            setFetchedModels(prev => ({ ...prev, [config.id]: modelNames }));
-            setTestResult(prev => ({ ...prev, [config.id]: { success: true, message: `成功获取 ${modelNames.length} 个模型` } }));
+            // 顺序按 sortModelIds 定（与快捷切换同一口径），别照搬站方返回的原序
+            const sortedNames = sortModelIds(modelNames);
+            setFetchedModels(prev => ({ ...prev, [config.id]: sortedNames }));
+            setTestResult(prev => ({ ...prev, [config.id]: { success: true, message: `成功获取 ${sortedNames.length} 个模型` } }));
         } catch (error: unknown) {
             const msg = error instanceof Error ? error.message : String(error);
             if (!silent) {
@@ -476,6 +483,16 @@ export function ApiSettings() {
 
     if (!isLoaded) return null;
 
+    const query = searchQuery.trim().toLowerCase();
+    const filteredConfigs = query
+        ? configs.filter(c =>
+            (c.name || "").toLowerCase().includes(query) ||
+            (c.provider || "").toLowerCase().includes(query) ||
+            (c.defaultModel || "").toLowerCase().includes(query) ||
+            (c.baseUrl || "").toLowerCase().includes(query)
+        )
+        : configs;
+
     return (
         <div className="flex flex-col gap-6">
             <div className="flex items-center">
@@ -532,6 +549,32 @@ export function ApiSettings() {
                 </Alert>
             )}
 
+            {/* Search */}
+            {configs.length > 0 && (
+                <div className="mx-2 flex items-center gap-2">
+                    <div className="ui-search-box flex-1">
+                        <Search size={15} className="ui-search-icon" />
+                        <input
+                            type="text"
+                            value={searchQuery}
+                            onChange={e => setSearchQuery(e.target.value)}
+                            placeholder="搜索 API 名称、服务商、模型…"
+                            className="ui-search-input"
+                        />
+                        {searchQuery && (
+                            <button
+                                type="button"
+                                onClick={() => setSearchQuery("")}
+                                className="ui-search-clear"
+                                aria-label="清除搜索"
+                            >
+                                <X size={14} />
+                            </button>
+                        )}
+                    </div>
+                </div>
+            )}
+
             {configs.length === 0 ? (
                 <div className="ui-empty">
                     <div className="ui-icon-circle">
@@ -545,9 +588,19 @@ export function ApiSettings() {
                         <Plus size={16} /> 添加配置
                     </button>
                 </div>
+            ) : query && filteredConfigs.length === 0 ? (
+                <div className="ui-empty">
+                    <div className="ui-icon-circle">
+                        <Search size={24} />
+                    </div>
+                    <span className="menu-label font-semibold">没有匹配结果</span>
+                    <span className="menu-desc max-w-[240px]">
+                        找不到包含「{searchQuery}」的 API 配置
+                    </span>
+                </div>
             ) : groups.length === 0 ? (
                 <div className="grid grid-cols-2 gap-3">
-                    {configs.map(config => (
+                    {filteredConfigs.map(config => (
                         <ApiConfigCard
                             key={config.id}
                             config={config}
@@ -558,7 +611,7 @@ export function ApiSettings() {
                 </div>
             ) : (
                 <div className="flex flex-col gap-4">
-                    {buildApiSections(configs, groups).map(section => {
+                    {buildApiSections(filteredConfigs, groups).map(section => {
                         const isGroup = section.kind === "group";
                         const account = accountOf(section.id);
                         return (
@@ -802,44 +855,37 @@ export function ApiSettings() {
 
                                         <div className="flex flex-col gap-1">
                                             <label className="menu-desc ml-1">默认模型 (Default Model)</label>
-                                            <div className="flex gap-2">
-                                                {fetchedModels[config.id] && fetchedModels[config.id].length > 0 ? (
-                                                    <select
-                                                        value={config.defaultModel}
-                                                        onChange={(e) => {
-                                                            const modelId = e.target.value;
-                                                            const patch = priceHintPatch(modelId, config.pricing);
-                                                            if (!patch) {
-                                                                updateConfig(config.id, { defaultModel: modelId });
-                                                                return;
-                                                            }
-                                                            // 名字里带价格（如 `claude-sonnet-4-0.01`）就顺手填进单价，
-                                                            // 只改数字、不动她选的计价方式
-                                                            setPricingAmountDrafts(prev => {
-                                                                const next = { ...prev };
-                                                                delete next[config.id];
-                                                                return next;
-                                                            });
-                                                            setPriceHintNotice(prev => ({ ...prev, [config.id]: patch.pricing.amount }));
-                                                            updateConfig(config.id, { defaultModel: modelId, ...patch });
-                                                        }}
-                                                        className="ui-select flex-1"
-                                                    >
-                                                        <option value="">请选择模型...</option>
-                                                        {fetchedModels[config.id].map(m => (
-                                                            <option key={m} value={m}>{m}</option>
-                                                        ))}
-                                                    </select>
-                                                ) : (
-                                                    <input
-                                                        type="text"
-                                                        value={config.defaultModel}
-                                                        onChange={(e) => updateConfig(config.id, { defaultModel: e.target.value })}
-                                                        placeholder="gpt-4o, claude-3-opus..."
-                                                        className="ui-input flex-1"
-                                                    />
-                                                )}
-                                            </div>
+                                            {/* 这里以前是个裸的下拉框——几十条模型只能上下滚，顺序还是
+                                                站方 /models 返回什么就什么。改成和快捷切换同一个可搜索面板
+                                                （顺序同样走 sortModelIds），手输框留着：站方没列出来的模型也得能填。 */}
+                                            <ApiModelPicker
+                                                config={config}
+                                                variant="form"
+                                                value={config.defaultModel}
+                                                onPick={(modelId) => {
+                                                    const patch = priceHintPatch(modelId, config.pricing);
+                                                    if (!patch) {
+                                                        updateConfig(config.id, { defaultModel: modelId });
+                                                        return;
+                                                    }
+                                                    // 名字里带价格（如 `claude-sonnet-4-0.01`）就顺手填进单价，
+                                                    // 只改数字、不动她选的计价方式
+                                                    setPricingAmountDrafts(prev => {
+                                                        const next = { ...prev };
+                                                        delete next[config.id];
+                                                        return next;
+                                                    });
+                                                    setPriceHintNotice(prev => ({ ...prev, [config.id]: patch.pricing.amount }));
+                                                    updateConfig(config.id, { defaultModel: modelId, ...patch });
+                                                }}
+                                            />
+                                            <input
+                                                type="text"
+                                                value={config.defaultModel}
+                                                onChange={(e) => updateConfig(config.id, { defaultModel: e.target.value })}
+                                                placeholder="也可以直接填：gpt-4o, claude-3-opus..."
+                                                className="ui-input"
+                                            />
                                         </div>
 
                                         <div className="flex flex-col gap-1">

@@ -11,6 +11,12 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CS
 import { Cpu, SlidersHorizontal } from "lucide-react";
 import { resolveMixApiResolution, type MixApiSource } from "@/lib/mixology/engine";
 import { determineBaseUrl } from "@/lib/api-helpers";
+import { ApiModelPicker } from "@/components/api-model-picker";
+import { API_MODEL_SWITCHED_EVENT } from "@/lib/api-model-switcher";
+import { ApiPricingQuickEdit } from "@/components/api-pricing-quick-edit";
+import { ApiStreamingQuickToggle } from "@/components/api-streaming-quick-toggle";
+import { API_PRICING_UPDATED_EVENT } from "@/lib/api-pricing";
+import { API_STREAMING_UPDATED_EVENT } from "@/lib/api-streaming";
 import {
     CONTROL_DOCK_ACTIVATE_EVENT,
     activateControl,
@@ -70,6 +76,27 @@ export function MixModelBadge() {
         const onBindings = () => refresh(true);
         window.addEventListener("settings-bindings-updated", onBindings);
         return () => window.removeEventListener("settings-bindings-updated", onBindings);
+    }, [refresh]);
+
+    // 就地在徽章里切了同一个 key 的模型 → 立刻跟上
+    useEffect(() => {
+        const onModel = () => refresh(true);
+        window.addEventListener(API_MODEL_SWITCHED_EVENT, onModel);
+        return () => window.removeEventListener(API_MODEL_SWITCHED_EVENT, onModel);
+    }, [refresh]);
+
+    // 就地在徽章里改了单价 → 重新解析，单价那行跟上
+    useEffect(() => {
+        const onPricing = () => refresh(true);
+        window.addEventListener(API_PRICING_UPDATED_EVENT, onPricing);
+        return () => window.removeEventListener(API_PRICING_UPDATED_EVENT, onPricing);
+    }, [refresh]);
+
+    // 就地翻了流式开关 → 徽章手里那份 config 也要跟上，不然详情里显示的还是旧值
+    useEffect(() => {
+        const onStreaming = () => refresh(true);
+        window.addEventListener(API_STREAMING_UPDATED_EVENT, onStreaming);
+        return () => window.removeEventListener(API_STREAMING_UPDATED_EVENT, onStreaming);
     }, [refresh]);
 
     // 在设置页改了模型名/地址回来时也要跟上（改配置列表没有专门事件，靠回到本页补一次）
@@ -181,6 +208,18 @@ export function MixModelBadge() {
                                 <span>模型</span>
                                 <b>{model || "（未填）"}</b>
                             </div>
+                            <div className="mix-mb-model-switch">
+                                <ApiModelPicker config={config} variant="badge" />
+                            </div>
+                            <div className="mix-mb-row mix-mb-pricing">
+                                <span>单价</span>
+                                <b><ApiPricingQuickEdit config={config} variant="badge" /></b>
+                            </div>
+                            {/* 流式与否以前只有进设置页才看得到，而不支持 SSE 的站必须关掉才出得来杯 */}
+                            <div className="mix-mb-row mix-mb-streaming">
+                                <span>流式</span>
+                                <b><ApiStreamingQuickToggle config={config} variant="badge" /></b>
+                            </div>
                             <div className="mix-mb-row">
                                 <span>地址</span>
                                 <b>{endpoint}</b>
@@ -193,7 +232,7 @@ export function MixModelBadge() {
                     {source === "none" ? (
                         <p className="mix-mb-note">还没有任何 API 配置，出杯会失败。</p>
                     ) : null}
-                    <p className="mix-mb-hint">特调对局只认全局默认接口，角色级切换不影响这里。</p>
+                    <p className="mix-mb-hint">上面直接切模型，不用新建 key；切换对这个 key 全局生效。</p>
                     <button
                         type="button"
                         className="mix-mb-switch"
@@ -201,7 +240,7 @@ export function MixModelBadge() {
                         onClick={() => activateControl("quick-action")}
                     >
                         <SlidersHorizontal size={13} strokeWidth={2} />
-                        去快捷面板切换
+                        去快捷面板换接口
                     </button>
                 </div>
             ) : null}

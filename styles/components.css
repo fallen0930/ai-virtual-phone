@@ -1012,6 +1012,45 @@
 .ui-input::placeholder { color: var(--c-icon); }
 .ui-input-inline { border: none; padding: 0; background: transparent; }
 
+/* ── 搜索框 ── */
+.ui-search-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  border-radius: var(--ui-radius);
+  border: 1px solid var(--c-input-border);
+  background: var(--c-input);
+  transition: border-color 0.2s;
+}
+.ui-search-box:focus-within { border-color: var(--c-icon-active); }
+.ui-search-icon { color: var(--c-icon); flex-shrink: 0; }
+.ui-search-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--c-text-title);
+  font-size: calc(13px*var(--app-text-scale,1));
+  padding: 8px 0;
+  outline: none;
+}
+.ui-search-input::placeholder { color: var(--c-icon); }
+.ui-search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--c-icon);
+  color: var(--c-input);
+  flex-shrink: 0;
+  cursor: pointer;
+  border: none;
+  padding: 0;
+}
+
 .ui-textarea {
   width: 100%;
   padding: 10px 14px;

@@ -1,0 +1,64 @@
+/* ── 流式就地开关（ApiStreamingQuickToggle）──
+   没有浮层：点一下就翻面，标识本身就是答案。
+   配色沿用单价快调那套——快捷面板里是浅底，特调徽章里也是浅底。 */
+
+.asq-root {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    flex: none;
+}
+
+.asq-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    max-width: 100%;
+    padding: 2px 5px;
+    color: rgba(255, 255, 255, 0.82) !important;
+    background: rgba(255, 255, 255, 0.1);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 6px;
+    font-size: 10px;
+    line-height: 1.4;
+    cursor: pointer;
+    white-space: nowrap;
+}
+.asq-trigger:hover { background: rgba(255, 255, 255, 0.19); }
+.asq-trigger-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 流式是常态，安静地待着；非流式是"这个站不支持 SSE"的补救档，给个暖色提醒 */
+.asq-trigger[data-streaming="true"] { color: rgba(120, 200, 170, 0.95) !important; }
+.asq-trigger[data-streaming="false"] {
+    color: #d9a441 !important;
+    border-color: rgba(217, 164, 65, 0.5);
+}
+
+/* 快捷面板里的浅底 */
+.quick-action-api-row .asq-trigger {
+    color: #2b3a3a !important;
+    background: rgba(255, 255, 255, 0.72);
+    border-color: rgba(19, 144, 133, 0.24);
+}
+.quick-action-api-row .asq-trigger:hover { background: #ffffff; }
+.quick-action-api-row .asq-trigger[data-streaming="true"] { color: #0d7d6f !important; }
+.quick-action-api-row .asq-trigger[data-streaming="false"] {
+    color: #a86a1e !important;
+    border-color: rgba(200, 120, 20, 0.5);
+}
+
+/* 特调徽章详情里的那一行 */
+.mix-mb-streaming > b {
+    display: flex;
+    justify-content: flex-end;
+}
+.mix-mb-streaming .asq-trigger {
+    color: #2b3a3a !important;
+    background: rgba(255, 255, 255, 0.72);
+    border-color: rgba(19, 144, 133, 0.24);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .asq-trigger { transition: none; }
+}

@@ -1,0 +1,169 @@
+/* ── 单价快调（ApiPricingQuickEdit）──
+   浮层 portal 到 body，避免被快捷面板 / 特调徽章的 overflow 裁切。 */
+
+.apr-root {
+    display: inline-flex;
+    align-items: center;
+    min-width: 0;
+    flex: none;
+}
+
+.apr-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    max-width: 100%;
+    padding: 2px 5px;
+    color: rgba(255, 255, 255, 0.82) !important;
+    background: rgba(255, 255, 255, 0.1);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 6px;
+    font-size: 10px;
+    line-height: 1.4;
+    cursor: pointer;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+.apr-trigger:hover { background: rgba(255, 255, 255, 0.19); }
+.apr-trigger[data-set="true"] { border-color: rgba(239, 159, 39, 0.5); }
+.apr-trigger-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.apr-chevron { flex: none; transition: transform 0.15s ease; }
+.apr-chevron.is-open { transform: rotate(180deg); }
+
+.apr-panel {
+    position: fixed;
+    z-index: 100001;
+    color: #ffffff !important;
+    background: rgba(18, 20, 26, 0.97) !important;
+    -webkit-backdrop-filter: blur(10px);
+    backdrop-filter: blur(10px);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 12px;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
+    font-size: 12px;
+    overflow: hidden;
+}
+.apr-panel-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 9px 6px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+.apr-panel-title { flex: none; font-weight: 600; }
+.apr-panel-sub {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+    color: rgba(255, 255, 255, 0.5) !important;
+}
+.apr-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: 21px;
+    height: 21px;
+    padding: 0;
+    color: rgba(255, 255, 255, 0.72) !important;
+    background: rgba(255, 255, 255, 0.1);
+    border: 0;
+    border-radius: 6px;
+    cursor: pointer;
+}
+.apr-icon-btn:hover { background: rgba(255, 255, 255, 0.2); }
+
+.apr-body { padding: 8px 9px; }
+.apr-label {
+    margin: 0 0 5px;
+    font-size: 11px;
+    color: rgba(255, 255, 255, 0.55) !important;
+}
+.apr-modes { display: flex; gap: 4px; margin-bottom: 10px; }
+.apr-mode {
+    flex: 1;
+    padding: 5px 2px;
+    color: rgba(255, 255, 255, 0.78) !important;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 6px;
+    font-size: 10px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+.apr-mode:hover { background: rgba(255, 255, 255, 0.15); }
+.apr-mode[data-selected="true"] {
+    color: #ffd9a8 !important;
+    background: rgba(239, 159, 39, 0.18);
+    border-color: rgba(239, 159, 39, 0.55);
+}
+.apr-input {
+    width: 100%;
+    height: 30px;
+    padding: 0 8px;
+    color: #ffffff !important;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 7px;
+    outline: none;
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+}
+.apr-input:focus { border-color: rgba(239, 159, 39, 0.6); }
+.apr-input::placeholder { color: rgba(255, 255, 255, 0.32) !important; }
+.apr-quick { display: flex; gap: 4px; margin-top: 7px; }
+.apr-chip {
+    flex: 1;
+    padding: 4px 0;
+    color: rgba(255, 255, 255, 0.66) !important;
+    background: rgba(255, 255, 255, 0.07);
+    border: 0;
+    border-radius: 6px;
+    font-size: 10px;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+}
+.apr-chip:hover { background: rgba(255, 255, 255, 0.16); }
+.apr-chip[data-selected="true"] { color: #ffd9a8 !important; background: rgba(239, 159, 39, 0.18); }
+.apr-current {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-top: 8px;
+    font-size: 11px;
+    color: rgba(255, 255, 255, 0.62) !important;
+}
+.apr-current svg { color: #5dcaa5 !important; }
+.apr-clear {
+    width: 100%;
+    padding: 7px;
+    color: rgba(255, 255, 255, 0.62) !important;
+    background: rgba(255, 255, 255, 0.05);
+    border: 0;
+    border-top: 1px solid rgba(255, 255, 255, 0.1);
+    font-size: 11px;
+    cursor: pointer;
+}
+.apr-clear:hover { background: rgba(255, 255, 255, 0.12); }
+
+/* 快捷面板是浅色底，触发按钮跟着反相 */
+.quick-action-api-row .apr-trigger {
+    color: #2b3a3a !important;
+    background: rgba(255, 255, 255, 0.72);
+    border-color: rgba(19, 144, 133, 0.24);
+}
+.quick-action-api-row .apr-trigger:hover { background: #ffffff; }
+.quick-action-api-row .apr-trigger[data-set="true"] { border-color: rgba(200, 120, 20, 0.55); }
+
+/* 特调徽章里的单价行 */
+.mix-mb-pricing > b {
+    display: flex;
+    justify-content: flex-end;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .apr-chevron { transition: none; }
+}

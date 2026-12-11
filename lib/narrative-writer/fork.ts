@@ -14,6 +14,10 @@
 //
 // 失败处理：任何一步出错都清掉已经写进子会话命名空间的数据，绝不留半份；
 // 且分叉本身照常成功（本函数只负责"要不要带记忆"，不阻断创建支线）。
+//
+// 2026-12-08 拆出 copyNarrativeSnapshot：「支线复制成独立对局」没有父子关系，
+// 但复制动作一模一样，于是判定（要不要）与执行（怎么复制）分成两层——
+// copyNarrativeOnFork 管判定，copyNarrativeBetweenSessions 直接执行。
 
 import { getMixSession } from "@/lib/mixology/storage";
 import type { MixSession } from "@/lib/mixology/types";
@@ -61,7 +65,6 @@ function isEndFork(parent: MixSession | null, child: MixSession): boolean {
  */
 export async function copyNarrativeOnFork(child: MixSession): Promise<ForkCopyResult> {
   const parentId = child.parentId;
-  const childId = child.id;
   const parent = parentId ? getMixSession(parentId) : null;
 
   if (!isEndFork(parent, child) || !parent) {
@@ -76,68 +79,98 @@ export async function copyNarrativeOnFork(child: MixSession): Promise<ForkCopyRe
     };
   }
 
+  const result = await copyNarrativeSnapshot(child.id, parent.id, child.turns);
+  return { endFork: true, ...result };
+}
+
+/**
+ * 把 sourceId 的执笔数据整份复制进 targetId 命名空间。
+ *
+ * 与 copyNarrativeOnFork 的分工：那个函数管"要不要复制"（末尾分叉才复制），
+ * 本函数只管"怎么复制"，判定交给调用方——所以它既能被分叉复用，也能被
+ * 「支线复制成独立对局」这种没有父子关系的场景直接用。
+ *
+ * targetTurns 是目标会话自己的正文：轮次与压缩进度一律按它重算，不能照搬来源的。
+ * 任何一步失败都会清掉已经写进目标的数据，不留半份。
+ */
+export async function copyNarrativeBetweenSessions(
+  sourceId: string,
+  targetId: string,
+  targetTurns: MixSession["turns"],
+): Promise<ForkCopyResult> {
+  const result = await copyNarrativeSnapshot(targetId, sourceId, targetTurns);
+  // 这条入口没有"末尾/中间"之分：调用方给什么正文就复制什么记忆
+  return { endFork: true, ...result };
+}
+
+type CopyCounts = Omit<ForkCopyResult, "endFork">;
+
+async function copyNarrativeSnapshot(
+  targetId: string,
+  sourceId: string,
+  targetTurns: MixSession["turns"],
+): Promise<CopyCounts> {
   let memories = 0;
   let emotions = 0;
   let threads = 0;
   let foreshadows = 0;
   try {
-    const snapshot = await exportAllNarrativeDataForMigration(parent.id);
+    const snapshot = await exportAllNarrativeDataForMigration(sourceId);
 
     // 记忆卡：整卡原样深拷贝（对象已是每次 parse 出来的独立副本），id 与关联 ID 不改。
     for (const card of snapshot.memories) {
-      await saveMemoryCard(childId, card);
+      await saveMemoryCard(targetId, card);
       memories++;
     }
     for (const card of snapshot.emotions) {
-      await saveEmotionCard(childId, card);
+      await saveEmotionCard(targetId, card);
       emotions++;
     }
     // 线索卡 / 伏笔卡：整卡原样带走，剧情态（线索状态、伏笔状态）也照搬——
-    // 子会话继承的是父场已经演到哪一步，不是重新开始。
+    // 目标会话继承的是来源那一场已经演到哪一步，不是重新开始。
     for (const card of snapshot.threads) {
-      await saveThreadCard(childId, card);
+      await saveThreadCard(targetId, card);
       threads++;
     }
     for (const card of snapshot.foreshadows) {
-      await saveForeshadowCard(childId, card);
+      await saveForeshadowCard(targetId, card);
       foreshadows++;
     }
 
-    // 水位：父会话记录过的每个作用域原样带过去（未记录的交给子会话默认值）。
+    // 水位：来源记录过的每个作用域原样带过去（未记录的交给目标会话默认值）。
     for (const water of Object.values(snapshot.waterLevels)) {
-      if (water) await saveWaterLevel(childId, water);
+      if (water) await saveWaterLevel(targetId, water);
     }
 
-    // 执笔状态：结构沿用父会话，但归属与轮次按子会话重算。
-    const childCurrentTurn = computeCurrentTurn(child.turns);
+    // 执笔状态：结构沿用来源，但归属与轮次按目标会话自己的正文重算。
+    const targetCurrentTurn = computeCurrentTurn(targetTurns);
     const writerState = {
       ...snapshot.writerState,
-      id: childId,
-      currentTurn: childCurrentTurn,
-      lastExtractedTurn: Math.min(snapshot.writerState.lastExtractedTurn, childCurrentTurn),
+      id: targetId,
+      currentTurn: targetCurrentTurn,
+      lastExtractedTurn: Math.min(snapshot.writerState.lastExtractedTurn, targetCurrentTurn),
     };
-    await saveWriterState(childId, writerState);
+    await saveWriterState(targetId, writerState);
 
-    // 上下文层级：压缩进度沿用，但压缩过的回合不能比子会话实际回合数还大。
+    // 上下文层级：压缩进度沿用，但压缩过的回合不能比目标会话实际回合数还大。
     if (snapshot.hierarchy) {
-      await saveContextHierarchy(childId, {
+      await saveContextHierarchy(targetId, {
         ...snapshot.hierarchy,
-        lastCompressedTurn: Math.min(snapshot.hierarchy.lastCompressedTurn ?? 0, childCurrentTurn),
+        lastCompressedTurn: Math.min(snapshot.hierarchy.lastCompressedTurn ?? 0, targetCurrentTurn),
       });
     }
 
-    console.log(`[NarrativeWriter] copyNarrativeOnFork: 父 ${parent.id} → 子 ${childId}，已复制 ${memories} 记忆卡 / ${emotions} 情感卡 / ${threads} 线索卡 / ${foreshadows} 伏笔卡`);
-    return { endFork: true, copied: true, memories, emotions, threads, foreshadows };
+    console.log(`[NarrativeWriter] copyNarrativeSnapshot: 来源 ${sourceId} → 目标 ${targetId}，已复制 ${memories} 记忆卡 / ${emotions} 情感卡 / ${threads} 线索卡 / ${foreshadows} 伏笔卡`);
+    return { copied: true, memories, emotions, threads, foreshadows };
   } catch (error) {
-    // 复制中途失败：清掉已落进子会话命名空间的一切，不留半份；分叉本身不因此失败。
-    console.error(`[NarrativeWriter] copyNarrativeOnFork 复制失败，正在清理子 ${childId} 的残留数据：`, error);
+    // 复制中途失败：清掉已落进目标命名空间的一切，不留半份；调用方的动作本身不因此失败。
+    console.error(`[NarrativeWriter] copyNarrativeSnapshot 复制失败，正在清理目标 ${targetId} 的残留数据：`, error);
     try {
-      purgeNarrativeSessionData(childId);
+      purgeNarrativeSessionData(targetId);
     } catch (cleanupError) {
-      console.error("[NarrativeWriter] copyNarrativeOnFork 清理残留数据也失败：", cleanupError);
+      console.error("[NarrativeWriter] copyNarrativeSnapshot 清理残留数据也失败：", cleanupError);
     }
     return {
-      endFork: true,
       copied: false,
       memories: 0,
       emotions: 0,

@@ -4,12 +4,13 @@
 // 只展示「当前对局」内部的支线分岔：以当前对局的 rootId（没有则用自身 id）为根，
 // 沿 parent→children 收集整棵子树后自动布局，画成可拖拽的节点树。
 // 每个节点是一场可独立续玩的对局：显示支线名 / 第几轮 / 最新进度小总结 / 备注，
-// 点节点跳过去续玩，可改名改备注、可从此节点快速分叉、可删除（子支线上提一级）。
+// 点节点跳过去续玩，可改名改备注、可从此节点快速分叉、可把这条支线复制成独立对局
+// （原树不动，新局进对局列表）、可删除（子支线上提一级）。
 //
 // 悬浮按钮（🌳）开合面板；面板里也提供"从当前进度开新支线"。
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
-import { Clapperboard, GitBranch, Network, Pencil, Plus, Trash2, X } from "lucide-react";
+import { Clapperboard, Copy, GitBranch, Network, Pencil, Plus, Trash2, X } from "lucide-react";
 import {
     subscribeMixSessionRuntime,
     getMixSessionRuntimeState,
@@ -22,8 +23,8 @@ import {
     deleteMixSessionBranch,
     type MixSessionTreeNode,
 } from "@/lib/mixology/storage";
-import { forkMixSession, mixRoundCount, startMixSpinoff } from "@/lib/mixology/engine";
-import { copyNarrativeOnFork } from "@/lib/narrative-writer/fork";
+import { duplicateMixSessionAsStandalone, forkMixSession, mixRoundCount, startMixSpinoff } from "@/lib/mixology/engine";
+import { copyNarrativeBetweenSessions, copyNarrativeOnFork } from "@/lib/narrative-writer/fork";
 import { mixSessionLatestSummary, mixSessionTitle, type MixSession, type MixSpinoffMemory } from "@/lib/mixology/types";
 import {
     isDockManaged,
@@ -290,6 +291,31 @@ export function MixSessionTree({ sessionId, onSwitch, onToast }: Props) {
         }
     };
 
+    /**
+     * 把这条支线复制成一场独立对局。
+     *
+     * 口径（2026-12-08 定）：复制一份成新局，**原树不动**——支线继续留在主线谱系里，
+     * 新局带着它此刻的完整正文与记忆卡，出现在对局列表里单独往下玩。
+     * 下级支线仍留在原支线下面（它们认的是原支线的 id，不跟着复制走）。
+     */
+    const quickDuplicate = async (node: MixSession) => {
+        try {
+            const copy = duplicateMixSessionAsStandalone(node.id);
+            const memory = await copyNarrativeBetweenSessions(node.id, copy.id, copy.turns);
+            const memoryNote = memory.copied
+                ? `记忆带过来 ${memory.memories} 张记忆卡 / ${memory.emotions} 张情感卡。`
+                : "正文已复制，但记忆卡复制失败，新局从空记忆开始。";
+            onToast?.(
+                `已把「${mixSessionTitle(node)}」复制成独立对局「${mixSessionTitle(copy)}」。` +
+                memoryNote +
+                "原树没动，新局在对局列表里。"
+            );
+            reload();
+        } catch (err) {
+            onToast?.(err instanceof Error ? err.message : "复制成独立对局失败");
+        }
+    };
+
     const doDelete = (id: string) => {
         deleteMixSessionBranch(id);
         setConfirmDelete(null);
@@ -386,7 +412,18 @@ export function MixSessionTree({ sessionId, onSwitch, onToast }: Props) {
                                     <div className="mix-tree-ops" onClick={(e) => e.stopPropagation()}>
                                         <button type="button" className="mix-tree-op" onClick={() => setEdit({ id: s.id, name: s.branchName ?? "", note: s.branchNote ?? "" })}><Pencil size={12} /> 改名/备注</button>
                                         <button type="button" className="mix-tree-op" onClick={() => quickFork(s)}><GitBranch size={12} /> 分叉</button>
-                                        <button type="button" className="mix-tree-op" data-tone="danger" onClick={() => setConfirmDelete(s.id)}><Trash2 size={12} /></button>
+                                        {/* 根对局本来就独立，没有"独立成局"可做 */}
+                                        {!isRoot ? (
+                                            <button
+                                                type="button"
+                                                className="mix-tree-op"
+                                                title="复制成独立对局：原树不动，新局带着这条线的正文和记忆进对局列表"
+                                                onClick={() => void quickDuplicate(s)}
+                                            >
+                                                <Copy size={12} /> 独立成局
+                                            </button>
+                                        ) : null}
+                                        <button type="button" className="mix-tree-op" data-tone="danger" onClick={() => setConfirmDelete(s.id)}><Trash2 size={12} /> 删除</button>
                                     </div>
                                 </div>
                             );

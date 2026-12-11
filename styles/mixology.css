@@ -4438,8 +4438,13 @@ span.mix-session-chip {
 }
 .mix-tree-ops {
     display: flex;
+    flex-wrap: wrap;
     gap: 6px;
     margin-top: 8px;
+}
+/* 节点宽 188px，四个动作排成两行才点得动（原来三个挤一行，删除只剩一个图标） */
+.mix-tree-ops .mix-tree-op {
+    flex: 1 0 calc(50% - 3px);
 }
 .mix-tree-op {
     flex: 1;

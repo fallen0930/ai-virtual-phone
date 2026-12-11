@@ -770,6 +770,52 @@ export function forkMixSession(
 }
 
 /**
+ * 把一条支线复制成一场独立对局（2026-12-08 口径：**原树不动**）。
+ *
+ * 她要这个的起因：世界树里玩到一条很好玩的支线，想单独拎出来继续玩、单独存档，
+ * 但那条支线本身得留在主线谱系里（可能还在玩、也可能是别的支线的爹）。
+ * 所以这里走复制而不是脱谱：脱谱要把节点从树上摘下来，原树就少了一块。
+ *
+ * 新局拿到的是这条支线**当前的完整正文**（不是截到某一轮），并且：
+ * - 谱系字段（parentId/rootId/forkTurnIndex/depth）与树坐标一律清空——
+ *   filterMixSessionRoots 只看 parentId，清了它才算门面局、才进对局列表；
+ * - 整份走 JSON 深拷贝。forkMixSession 那种子对局是跟父级共享 turn 对象的
+ *   （省内存，写正文时整包换数组），但独立对局要能改写某轮而不牵动原支线；
+ * - 支线名与备注保留，标题一眼认得出是哪条线；opts.name 可显式改名。
+ *
+ * 执笔记忆不在对局对象里（按 narrative:{sessionId}:* 另存），由调用方接着调
+ * copyNarrativeBetweenSessions 带走——和分叉那套"创建 + 异步带记忆"的节奏保持一致。
+ */
+export function duplicateMixSessionAsStandalone(
+    sourceId: string,
+    opts: { name?: string } = {},
+): MixSession {
+    const source = getMixSession(sourceId);
+    if (!source) throw new ChatEngineError("这条支线不存在，复制不了。");
+    if (source.spinoff) throw new ChatEngineError("番外本来就是一场独立对局，不用在世界树里复制。");
+
+    const snapshot = JSON.parse(JSON.stringify(source)) as MixSession;
+    const copy: MixSession = {
+        ...snapshot,
+        id: createMixId("mixsess"),
+        // 对局列表只认 name（sessionDisplayName），所以把支线名提为对局名，
+        // 新局在列表里才一眼认得出是哪条线；显式传名则以传名为准。
+        name: opts.name?.trim() || source.branchName?.trim() || undefined,
+        parentId: undefined,
+        rootId: undefined,
+        forkTurnIndex: undefined,
+        depth: undefined,
+        treeX: undefined,
+        treeY: undefined,
+        spinoff: undefined,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+    };
+    saveMixSession(copy);
+    return copy;
+}
+
+/**
  * 开番外：**新建一场独立对局，什么都不复制**。
  *
  * 与分叉的区别正是要害（她要这条的起因是"每次开番外都要整段复制，太吃存储，

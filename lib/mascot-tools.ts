@@ -805,6 +805,7 @@ const MIX_READ_CRAFT_SPEC_SCHEMA = {
 
 /** 创建/更新共用的字段说明（按 kind 取用，执行器会校验字段归属） */
 const MIX_MATERIAL_FIELDS = {
+    paste: { type: "string", description: "整段成品入口（原文不在本轮用户消息里时才用它）：把 AI 产出原样放这里（按【框名】分段的文本，或注明「要 JSON」拿到的 JSON），一次认全所有框。成品就在用户这条消息时改用 fromUser:true，别重打一遍。同一字段若也显式传了参数，以参数为准。" },
     hook: { type: "string", description: "一句话介绍（列表卡片上的钩子文案）" },
     cover: { type: "string", description: "封面图地址，仅角色卡接受：http(s) URL（用户发图时可经图像处理套件「导入用户图片为素材→上传图床」取得）或 data:image/ dataURL；其余种类的列表封面由渲染效果自动生成，传了会被拒" },
     tags: { type: "array", items: { type: "string" }, description: "标签数组，最多 8 个短词" },
@@ -881,6 +882,7 @@ const MIX_CREATE_MATERIAL_SCHEMA = {
     properties: {
         kind: { type: "string", enum: MIX_KIND_ENUM, description: "材料种类" },
         name: { type: "string", description: "材料名（character 时同时作为角色名）" },
+        fromUser: { type: "boolean", description: "用户把整段成品发在这条消息里时传 true：宿主直接取原文认框，你一个字都不用重打。传了它就不要再把成品抄进 paste/字段" },
         ...MIX_MATERIAL_FIELDS,
     },
     required: ["kind", "name"],
@@ -891,6 +893,7 @@ const MIX_UPDATE_MATERIAL_SCHEMA = {
     properties: {
         id: { type: "string", description: "要更新的材料 id（读取材料/列出酒柜可查）" },
         name: { type: "string", description: "可选：新材料名" },
+        fromUser: { type: "boolean", description: "用户把改好的整段成品发在这条消息里时传 true：宿主直接取原文一次覆盖所有框，不必逐字段重打" },
         ...MIX_MATERIAL_FIELDS,
     },
     required: ["id"],
@@ -947,7 +950,7 @@ const MIX_PATCH_MATERIAL_SCHEMA = {
             items: {
                 type: "object",
                 properties: {
-                    field: { type: "string", description: "字段路径，见 读取材料 mode:outline 的字段地图。如 content / profileText / worldText / canvas / contract / renderHtml / css / script / panelHtml / openings.0 / examples.2.text" },
+                    field: { type: "string", description: "要改哪个框：中文框名直接填就行（初始认知 / 外貌 / 附加设定 / 开场白2 / 清洗规则…），英文路径（content / profileText / worldText / canvas / contract / renderHtml / css / script / panelHtml / openings.0 / examples.2.text）同样收。说法覆盖两个框时会回候选让你选，不用先读全文" },
                     find: { type: "string", description: "【替换】要被换掉的原文片段，须与原文完全一致（含空格换行），默认要求唯一匹配" },
                     replace: { type: "string", description: "【替换】换上去的新片段；传空串表示删除" },
                     all: { type: "boolean", description: "【替换】find 匹配多处时传 true 全部替换" },
@@ -963,7 +966,9 @@ const MIX_PATCH_MATERIAL_SCHEMA = {
             },
         },
         // 单条便捷写法：不想包 edits 时，直接把 field + 一个操作平铺在参数里
-        field: { type: "string", description: "单条写法的字段路径（与 edits 二选一）" },
+        field: { type: "string", description: "单条写法的字段名（与 edits 二选一），中文框名与英文路径都收" },
+        fromUser: { type: "boolean", description: "整段改的入口：true = 由宿主直接取用户这条消息里的整段成品（按【框名】分段或「要 JSON」的 JSON），一次覆盖所有框。**不要把成品重打一遍放进参数**——近万字会撞输出上限、这次修改整笔丢掉。可与 edits 同批：先整段覆盖，再定点补刀" },
+        paste: { type: "string", description: "整段成品不在本轮用户消息里时（例如来自更早一条消息或别的会话），把原文放这里；与 fromUser 二选一，fromUser 优先" },
         find: { type: "string" }, replace: { type: "string" }, all: { type: "boolean" },
         append: { type: "string" }, prepend: { type: "string" }, sep: { type: "string" },
         insertAfter: { type: "string" }, insertBefore: { type: "string" }, text: { type: "string" },
@@ -1128,10 +1133,10 @@ export const MASCOT_TOOL_PACKAGES: MascotToolPackage[] = [
             { name: "列出酒柜", description: "列出酒柜材料与官方出厂件（含 id/种类/来源），不传 kind 时附配方清单。写操作的回执里带本轮台账，通常不必再调它。", parameterSchema: MIX_LIST_CABINET_SCHEMA },
             { name: "读取材料", description: "按 id 或名字读取材料。默认 mode:outline 只回字段地图（字段名/字数/开头锚点，不含正文）；要看局部原文用 mode:window + anchor；只取某字段用 fields；mode:full 才回全文。导入的他人角色卡正文封存。", parameterSchema: MIX_READ_MATERIAL_SCHEMA },
             { name: "读取制作说明", description: "获取材料的制作规格（机制约束 + 质量要求 + 字段对照）。读过的规格常驻本轮系统提示词，整轮有效、不用重读；建一整套时用 kinds 一次读多类。新建小票/尾调/机括/带画布的角色卡之前必读。", parameterSchema: MIX_READ_CRAFT_SPEC_SCHEMA },
-            { name: "创建材料", description: "新建一件材料入柜。字段按 kind 取用（见各字段说明），执行器会按类校验并给出精确报错。建多件优先用「新建副本」。", parameterSchema: MIX_CREATE_MATERIAL_SCHEMA },
-            { name: "改材料片段", description: "改已有材料的首选：按 (材料 id, 字段路径) 做 find/replace 片段替换、append 分段追加、锚点插入。只输出改动片段，不输出整篇正文；可一次带多条 edits，全部校验通过才原子落盘。失败回执自带附近原文，不必重读全文。", parameterSchema: MIX_PATCH_MATERIAL_SCHEMA },
+            { name: "创建材料", description: "新建一件材料入柜。字段按 kind 取用（见各字段说明），执行器会按类校验并给出精确报错。用户把整段 AI 成品发在这条消息里时只传 fromUser:true（宿主直接取原文认全所有框，你不用重打）；原文在别处时才填 paste。建多件优先用「新建副本」。", parameterSchema: MIX_CREATE_MATERIAL_SCHEMA },
+            { name: "改材料片段", description: "改已有材料的首选。改局部：按 (材料 id, 框名) 做 find/replace、append 分段追加、锚点插入——field 直接填中文框名（初始认知 / 外貌 / 开场白2 / 清洗规则），不必先读字段地图。改整篇：传 fromUser:true，由宿主取用户这条消息里的整段成品一次覆盖所有框（**别把成品重打一遍放进参数**，近万字会撞输出上限、这次修改整笔丢掉）。一次调用可带多条 edits，全部校验通过才原子落盘；失败回执只给这个框的候选，不重吐整张地图。", parameterSchema: MIX_PATCH_MATERIAL_SCHEMA },
             { name: "新建副本", description: "建一整套特调的入口：一次批量建 2~4 件材料，回执给完整 id 台账；材料齐后带 finish:true 自动按台账装槽并保存配方。同名再建会被拒并还回已有 id，中途断联重试安全。", parameterSchema: MIX_BUILD_RECIPE_SCHEMA },
-            { name: "更新材料", description: "整段覆写一个字段时用（只传要改的字段）。改局部文字一律优先「改材料片段」。官方件与导入件不可改。", parameterSchema: MIX_UPDATE_MATERIAL_SCHEMA },
+            { name: "更新材料", description: "整段覆写一个字段时用（只传要改的字段）；用户把改好的整段成品发在这条消息里时传 fromUser:true，一次改完所有框且成品不经过你。改局部文字一律优先「改材料片段」。官方件与导入件不可改。", parameterSchema: MIX_UPDATE_MATERIAL_SCHEMA },
             { name: "保存配方", description: "把酒柜/官方材料按槽位配成一杯特调（可设生效条件），用户在吧台即可选它开局。用「新建副本」finish:true 时不用再调它。", parameterSchema: MIX_SAVE_RECIPE_SCHEMA },
             { name: "装配工作副本", description: "把指定配方（或酒柜全部）的所有材料一次性加载到常驻板，所有正文常驻本轮系统提示词。修改用「改材料片段」或「更新材料」实时写回，会自动同步到板。", parameterSchema: MIX_ASSEMBLE_WORKING_COPY_SCHEMA },
             { name: "列出连接器", description: "列出用户本机的连接器（机括 mix.call 用的外部接口：名字/地址/密钥是否已填）与可用预设。密钥值不会返回。", parameterSchema: MIX_LIST_CONNECTORS_SCHEMA },
@@ -1481,10 +1486,10 @@ export async function executeMascotToolCall(call: ToolCall, ctx: MascotToolConte
                     case "列出酒柜": return mix.mixToolListCabinet(call.args);
                     case "读取材料": return mix.mixToolReadMaterial(call.args);
                     case "读取制作说明": return mix.mixToolReadCraftSpec(call.args);
-                    case "创建材料": return mix.mixToolCreateMaterial(call.args);
-                    case "改材料片段": return mix.mixToolPatchMaterial(call.args);
+                    case "创建材料": return mix.mixToolCreateMaterial(call.args, ctx);
+                    case "改材料片段": return mix.mixToolPatchMaterial(call.args, ctx);
                     case "新建副本": return mix.mixToolBuildRecipe(call.args);
-                    case "更新材料": return mix.mixToolUpdateMaterial(call.args);
+                    case "更新材料": return mix.mixToolUpdateMaterial(call.args, ctx);
                     case "装配工作副本": return mix.mixToolAssembleWorkingCopy(call.args);
                     case "列出连接器": return mix.mixToolListConnectors();
                     case "创建连接器": return mix.mixToolSaveConnector(call.args);

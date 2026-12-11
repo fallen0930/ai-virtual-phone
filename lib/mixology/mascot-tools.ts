@@ -43,9 +43,10 @@ import {
     deleteMixConnector,
 } from "./storage";
 import { MIX_CONNECTOR_KEY_PLACEHOLDER, MIX_CONNECTOR_PRESETS, parseMixConnectorHeaders } from "./connectors";
+import { MIX_CRAFT_FIELD_LABELS, parseMixCraftOutput, resolveMixCraftField, type MixCraftPasteValues } from "./craft-paste";
 
 import { buildMixCraftSpecBoardPrompt, pinMixCraftSpecs } from "./spec-board";
-import { buildMixMaterialBoardPrompt, pinMixMaterial, resetMixMaterialBoard, listPinnedMaterialIds, getPinnedMaterial } from "./material-board";
+import { buildMixMaterialBoardPrompt, pinMixMaterial, resetMixMaterialBoard, listPinnedMaterialIds, getPinnedMaterial, noteMixFieldMap, noteMixLocalRead, MIX_LOCAL_READ_LIMIT } from "./material-board";
 import { isMixCardFreeform, MIX_CARD_FIELD_KEYS, normalizeMixCardProfile } from "./card-freeform";
 import { normalizePartCondition } from "./hall-parts";
 import { describeMascotNameConflict, describeMascotNameMiss, pickMascotNameCandidates } from "../mascot-entity-lookup";
@@ -246,14 +247,23 @@ function writeAtPath(root: Record<string, unknown>, path: FieldPath, value: unkn
     return set(root, segments);
 }
 
-/** 字段地图：字段名 + 字数 + 开头锚点。让模型不读全文也能写出准确的 find 片段。 */
-function describeFieldMap(material: MixMaterial): string {
+/** 字段路径 → 界面上说人话的名字：openings.1 → 开场白2、examples.0.text → 示例对话1 */
+function fieldPathLabel(path: string): string {
+    const parts = path.split(".");
+    const base = MIX_CRAFT_FIELD_LABELS[parts[0] as keyof MixCraftPasteValues] ?? parts[0];
+    const index = Number(parts[1]);
+    return parts.length > 1 && Number.isInteger(index) ? `${base}${index + 1}` : base;
+}
+
+/** 字段地图：路径 + 中文框名 + 字数 + 开头锚点。让模型不读全文也能写出准确的 find 片段。 */
+function describeFieldMap(material: MixMaterial, only?: Set<string>): string {
     const rows: string[] = [];
     const source = material as unknown as Record<string, unknown>;
     const push = (path: string, value: unknown) => {
         if (typeof value !== "string") return;
+        if (only && !only.has(path) && !only.has(path.split(".")[0])) return;
         const head = value.replace(/\s+/g, " ").trim().slice(0, 36);
-        rows.push(`· ${path}（${value.length} 字）${head ? `｜开头：${head}…` : "｜（空）"}`);
+        rows.push(`· ${path}（${fieldPathLabel(path)}｜${value.length} 字）${head ? `｜开头：${head}…` : "｜（空）"}`);
     };
     for (const spec of CONTENT_FIELDS) {
         if (!spec.kinds.includes(material.kind)) continue;
@@ -270,18 +280,46 @@ function describeFieldMap(material: MixMaterial): string {
     return rows.length ? rows.join("\n") : "（这件材料还没有可编辑的正文字段）";
 }
 
+/** 只报框名与条数，不带 36 字开头锚点——给「认不出这个 field」的回执当候选用，
+ *  比整张字段地图（实测近千字）便宜得多，也不会在每次读取时重发。 */
+function editableBoxNames(material: MixMaterial): string {
+    const names: string[] = [];
+    const source = material as unknown as Record<string, unknown>;
+    const add = (path: string) => {
+        const label = fieldPathLabel(path);
+        if (!names.includes(label)) names.push(label);
+    };
+    for (const spec of CONTENT_FIELDS) {
+        if (!spec.kinds.includes(material.kind)) continue;
+        const value = source[spec.key];
+        if (typeof value === "string") { add(spec.key); continue; }
+        if (!Array.isArray(value)) continue;
+        value.forEach((item, index) => {
+            if (spec.key === "openings" && typeof item === "string") add(`${spec.key}.${index}`);
+            else if (spec.key === "examples" && item && typeof item === "object") add(`${spec.key}.${index}.text`);
+        });
+    }
+    return names.length ? names.join("、") : "（这件材料没有可编辑的正文框）";
+}
+
+/** 锚点在原文里的位置：整段找不到时退而求其次试开头 12/8/4 字（模型抄的片段常带省略）。 */
+function locate(source: string, probe: string): number {
+    if (!probe) return -1;
+    const at = source.indexOf(probe);
+    if (at >= 0) return at;
+    for (const len of [12, 8, 4]) {
+        const chunk = probe.slice(0, len);
+        if (!chunk) break;
+        const hit = source.indexOf(chunk);
+        if (hit >= 0) return hit;
+    }
+    return -1;
+}
+
 /** 找不到 find 片段时，就地给一小段原文，别让模型再回头扫一遍全文 */
 function excerptAround(source: string, probe: string, radius = 200): string {
     if (!source.trim()) return "（这个字段目前是空的；要新增内容请用 append）";
-    let at = probe ? source.indexOf(probe) : -1;
-    if (at < 0 && probe) {
-        for (const len of [12, 8, 4]) {
-            const chunk = probe.slice(0, len);
-            if (!chunk) break;
-            at = source.indexOf(chunk);
-            if (at >= 0) break;
-        }
-    }
+    const at = locate(source, probe);
     if (at < 0) return `原文开头：\n${source.slice(0, radius)}${source.length > radius ? "…" : ""}`;
     const start = Math.max(0, at - Math.floor(radius / 2));
     const end = Math.min(source.length, at + Math.ceil(radius / 2));
@@ -311,12 +349,12 @@ export function mixToolReadMaterial(args: Record<string, unknown>): ToolResult {
     }
     const material = r.ok;
     const mode = text(args.mode).trim() || "full";
+    const fields = Array.isArray(args.fields) ? (args.fields as unknown[]).filter((f): f is string => typeof f === "string") : [];
 
     // 防循环：材料已在常驻板时，提醒模型直接改，不要重读全文。
     // 但 fields 指定（只要某字段）和 window/outline 模式不算重读全文，放行。
     const alreadyPinned = getPinnedMaterial(material.id);
-    const hasFields = Array.isArray(args.fields) && (args.fields as unknown[]).length > 0;
-    if (alreadyPinned && mode === "full" && !hasFields) {
+    if (alreadyPinned && mode === "full" && fields.length === 0) {
         return {
             name: NAME, success: true,
             data: `⚠️ 这件材料已经在常驻板里了（${MIX_KIND_LABELS[material.kind]}「${material.name}」，id: ${material.id}），系统提示词里就有它的完整正文，不用重读。直接用「改材料片段」按 id + field 改就行。`,
@@ -324,31 +362,51 @@ export function mixToolReadMaterial(args: Record<string, unknown>): ToolResult {
     }
 
     const head = materialHead(material);
-    const fieldMap = describeFieldMap(material);
-    const hint = `\n字段路径（改材料片段 / 局部读取都按它填 field）：\n${fieldMap}`;
+
+    // 局部读取封顶。真机日志里那轮 28 次调用全是这种读取：锚点找不到也算读成功，
+    // 模型于是继续换锚点找，一直找到用户按停止。第 3 次起不给正文，
+    // 直接把整篇挂进常驻板（下一轮系统提示词里有）并让她改材料去。
+    if (mode === "window" || fields.length) {
+        const nth = noteMixLocalRead(material.id);
+        if (nth > MIX_LOCAL_READ_LIMIT) {
+            pinMixMaterial(material.id, material.kind, material.name, describeMaterial(material));
+            return {
+                name: NAME, success: true,
+                data: `${head}\n这件材料本轮已经局部读取 ${nth} 次，整篇正文已在常驻板（系统提示词里就有），不用再读了。\n要改哪一处：「改材料片段」的 field 直接填中文框名（${editableBoxNames(material)}）；改动铺到三个框以上、或手上就是外部写好的整段成品，带 fromUser:true 一次落完。${ledgerDigest()}`,
+            };
+        }
+    }
+
+    // 字段地图近千字（实测角色卡 13 行 ≈ 900 字）。以前每次读取都附一遍，
+    // 28 次就是 25K 字符；现在一件材料一轮只随第一次回执给全图，之后换一行指针。
+    const mapHint = (): string => (noteMixFieldMap(material.id)
+        ? `\n字段路径（改材料片段 / 局部读取都按它填 field）：\n${describeFieldMap(material)}`
+        : `\n（这件材料的字段地图前面给过了，这里不重发）`);
 
     // 结构视图：只有字段地图，不回任何正文。改几个字之前的默认选择。
     if (mode === "outline") {
         return {
             name: NAME, success: true,
-            data: `${head}\n${hint}\n要看某处原文：mode:"window" 配 anchor，或 fields:["字段路径"] 只取一个字段。改文本直接用「改材料片段」，不必先读全文。`,
+            data: `${head}${mapHint()}\n要看某处原文：fields:["框名"] 取整框，或 mode:"window" 配 anchor 取局部。改文本直接用「改材料片段」，不必先读全文。`,
         };
     }
 
-    // 只取指定字段的全文
-    const fields = Array.isArray(args.fields) ? (args.fields as unknown[]).filter((f): f is string => typeof f === "string") : [];
+    // 只取指定字段的全文（框名与路径都收，与小卷改材料同一套解析）
     if (fields.length) {
         const lines: string[] = [head];
         for (const raw of fields) {
-            const path = parseFieldPath(raw);
-            if (!path || !fieldSpecFor(material.kind, path.top)) {
-                lines.push(`【${raw}】不是这件材料可编辑的字段。可用路径见下面字段地图。`);
+            const resolved = resolveEditPath(material.kind, raw, material);
+            if ("error" in resolved) {
+                lines.push(`【${raw}】不是这件材料可编辑的字段。候选：${editableBoxNames(material)}（中文框名和英文路径都收）。`);
                 continue;
             }
-            const value = readAtPath(material as unknown as Record<string, unknown>, path);
-            lines.push(`【${path.label}】\n${typeof value === "string" ? value : "（不是文本字段或路径不存在）"}`);
+            const value = readAtPath(material as unknown as Record<string, unknown>, resolved.path);
+            const body = typeof value === "string" ? value
+                : value === undefined ? "（这个框在这件材料里不存在）"
+                    : JSON.stringify(value);
+            lines.push(`【${resolved.path.label}】\n${body}`);
         }
-        return { name: NAME, success: true, data: `${lines.join("\n")}\n${hint}` };
+        return { name: NAME, success: true, data: `${lines.join("\n")}${mapHint()}` };
     }
 
     // 窗口视图：只回锚点附近的一小段，find 片段从里面抄就行
@@ -357,16 +415,24 @@ export function mixToolReadMaterial(args: Record<string, unknown>): ToolResult {
         if (!anchor) return { name: NAME, success: false, error: 'mode:"window" 需要 anchor（原文里的一小段已知文字）。' };
         const radius = Math.min(1200, Math.max(120, Number(args.radius) || 320));
         const body = describeMaterial(material);
+        // 锚点没命中必须报失败：以前这里回「原文开头」+ success:true，
+        // 与读到的回执长得一样，模型只会换个锚点再来一次。
+        if (locate(body, anchor) < 0) {
+            return {
+                name: NAME, success: false,
+                error: `${head}\nmode:"window" 的锚点「${anchor.slice(0, 40)}」在这件材料里整篇都找不到，别再换锚点试了（每试一次白烧一轮）。\n要改哪一段：「改材料片段」的 field 直接填中文框名；要看某框原文用 fields:["框名"] 整框取。\n候选框：${editableBoxNames(material)}`,
+            };
+        }
         return {
             name: NAME, success: true,
-            data: `${head}\n【${anchor} 附近原文】\n${excerptAround(body, anchor, radius)}\n${hint}`,
+            data: `${head}\n【${anchor} 附近原文】\n${excerptAround(body, anchor, radius)}${mapHint()}`,
         };
     }
 
     // 兼容旧行为：完整全文。全文回执由 agent loop 的历史折叠负责不再每轮重发。
     // 同时把正文 pin 进常驻板：下一轮模型想改内容时，板里还有，不必重读。
     pinMixMaterial(material.id, material.kind, material.name, describeMaterial(material));
-    return { name: NAME, success: true, data: `${describeMaterial(material)}\n${hint}\n（正文已常驻本轮系统提示词，接着改不用再读）` };
+    return { name: NAME, success: true, data: `${describeMaterial(material)}${mapHint()}\n（正文已常驻本轮系统提示词，接着改不用再读）` };
 }
 
 // ── 读取制作说明 ─────────────────────────────────────
@@ -799,10 +865,84 @@ function validateMaterial(material: Record<string, unknown>, kind: MixMaterialKi
     }
 }
 
-export function mixToolCreateMaterial(args: Record<string, unknown>): ToolResult {
+// ── 整段成品入口（paste / fromUser） ──────────────────
+// 用户把外部 AI 的产出贴给小卷时，以前要模型把近万字逐字段重打一遍——一撞输出上限
+// 这次修改就整笔丢掉（mascot-prompts 里那条禁令就是为它写的）。现在原样塞进 paste：
+// 一次调用认全所有框。解析口径与编辑器顶部的「贴 AI 成品」共用 craft-paste，两边不会各说各话。
+//
+// 但 paste 仍要模型把那段字**抄进参数**，长文照样会截。所以再加一条 fromUser：
+// 成品本来就在用户这条消息里，宿主直接去 history 取原文，模型只报材料 id——
+// 一个字符都不经过模型，才是真的一次改完。
+
+/** 写操作能拿到的本轮上下文（只用到用户消息原文，与「列出用户图片」同源） */
+export type MixToolTurnContext = { history?: { role?: string; text?: string }[] };
+
+/** 本轮用户消息里的整段成品；最近一条太短就当没有（一条消息 = 一轮任务） */
+function userCraftText(ctx?: MixToolTurnContext): string {
+    const list = ctx?.history;
+    if (!Array.isArray(list)) return "";
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+        const message = list[i];
+        if (!message || message.role !== "user") continue;
+        const raw = typeof message.text === "string" ? message.text.trim() : "";
+        return raw.length >= 40 ? raw : "";
+    }
+    return "";
+}
+
+/** 取整段成品的两个来源：显式 paste 优先，其次 fromUser 走宿主取文 */
+function takeCraftText(args: Record<string, unknown>, ctx?: MixToolTurnContext): { raw: string; from: "paste" | "user" | "" } {
+    const paste = typeof args.paste === "string" ? args.paste.trim() : "";
+    if (paste) return { raw: paste, from: "paste" };
+    if (args.fromUser === true) {
+        const text = userCraftText(ctx);
+        return text ? { raw: text, from: "user" } : { raw: "", from: "" };
+    }
+    return { raw: "", from: "" };
+}
+
+/** 把整段成品认成字段并补进 args；显式传过的字段以 args 为准，成品只填没传的 */
+function mergePasteArgs(kind: MixMaterialKind, args: Record<string, unknown>, ctx?: MixToolTurnContext): { args: Record<string, unknown>; summary: string; error?: string } {
+    const taken = takeCraftText(args, ctx);
+    if (!taken.raw) {
+        if (args.fromUser === true) {
+            return { args, summary: "", error: "fromUser 要取你这条消息里的整段成品，但这条消息太短、没有成形的正文。让用户把成品发进来再调，或者照字段地图逐字段传。" };
+        }
+        return { args, summary: "" };
+    }
+    const raw = taken.raw;
+    const result = parseMixCraftOutput(kind, raw);
+    const next = { ...args };
+    delete next.paste;
+    delete next.fromUser;
+    for (const [key, value] of Object.entries(result.values) as [string, unknown][]) {
+        if (value === undefined || value === null) continue;
+        if (typeof value === "string" && !value.trim()) continue;
+        if (Array.isArray(value) && !value.length) continue;
+        if (next[key] !== undefined) continue;
+        next[key] = value;
+    }
+    if (!result.matched.length) {
+        // 一个框都没认出来：把原因还给模型，别让它对着「没传字段」再猜一轮
+        const why = result.notes.join(" ") || "贴的内容里没有【框名】分段，也不是本类材料的 JSON";
+        return { args: next, summary: "", error: `paste 里没认出任何${MIX_KIND_LABELS[kind]}的框：${why}。要么照「读取制作说明」的分段格式重贴，要么改用字段参数逐条传。` };
+    }
+    const labels = result.matched.map((key) => MIX_CRAFT_FIELD_LABELS[key]).join("、");
+    const tail = result.unknown.length
+        ? result.mergedInto
+            ? `；${result.unknown.length} 段没对上框，已并入「${MIX_CRAFT_FIELD_LABELS[result.mergedInto]}」`
+            : `；${result.unknown.length} 段没对上框（${result.unknown.map((u) => u.label).join("、")}），未写入`
+        : "";
+    return { args: next, summary: `（整段成品${taken.from === "user" ? "·直接取自你这条消息" : "·粘贴"}认出了 ${result.matched.length} 项：${labels}${tail}）` };
+}
+
+export function mixToolCreateMaterial(args: Record<string, unknown>, ctx?: MixToolTurnContext): ToolResult {
     const NAME = "创建材料";
     const kind = asKind(args.kind);
     if (!kind) return { name: NAME, success: false, error: `请传材料种类 kind。可选：${MIX_SLOT_ORDER.join(" / ")}` };
+    const pasted = mergePasteArgs(kind, args, ctx);
+    if (pasted.error) return { name: NAME, success: false, error: pasted.error };
+    args = pasted.args;
     const name = text(args.name).trim();
     if (!name) return { name: NAME, success: false, error: "请传材料名 name。" };
 
@@ -851,7 +991,7 @@ export function mixToolCreateMaterial(args: Record<string, unknown>): ToolResult
     const twinNote = twin ? `（注意：酒柜里另有一件同名${MIX_KIND_LABELS[kind]}，id: ${twin.id}${isMixBuiltinId(twin.id) ? "，官方件不可改" : ""}——以后一律带 id 操作。）` : "";
     return {
         name: NAME, success: true,
-        data: `已把${MIX_KIND_LABELS[kind]}「${name}」放进酒柜（id: ${material.id}）。${twinNote}照这个 id 接着改就行，不用回读、不用列酒柜。（正文已常驻本轮系统提示词）${ledgerDigest()}${qualityHints(material, kind, String(material.id))}`,
+        data: `已把${MIX_KIND_LABELS[kind]}「${name}」放进酒柜（id: ${material.id}）。${twinNote}照这个 id 接着改就行，不用回读、不用列酒柜。${pasted.summary}（正文已常驻本轮系统提示词）${ledgerDigest()}${qualityHints(material, kind, String(material.id))}`,
     };
 }
 
@@ -875,7 +1015,7 @@ function formatDiffValue(value: unknown): string {
     return json.length > 80 ? `${json.slice(0, 80)}…` : json;
 }
 
-export function mixToolUpdateMaterial(args: Record<string, unknown>): ToolResult {
+export function mixToolUpdateMaterial(args: Record<string, unknown>, ctx?: MixToolTurnContext): ToolResult {
     const NAME = "更新材料";
     const r = findMaterial(args);
     if (!r.ok) return { name: NAME, success: false, error: r.err };
@@ -885,6 +1025,9 @@ export function mixToolUpdateMaterial(args: Record<string, unknown>): ToolResult
     if (args.kind !== undefined && asKind(args.kind) !== existing.kind) {
         return { name: NAME, success: false, error: `材料种类不能改（这件是${MIX_KIND_LABELS[existing.kind]}）。要换类请另建。` };
     }
+    const pasted = mergePasteArgs(existing.kind, args, ctx);
+    if (pasted.error) return { name: NAME, success: false, error: pasted.error };
+    args = pasted.args;
 
     const next: Record<string, unknown> = { ...existing };
     const changed: string[] = [];
@@ -938,7 +1081,7 @@ export function mixToolUpdateMaterial(args: Record<string, unknown>): ToolResult
         }
     }
     const diffText = diffLines.length ? `\n${diffLines.join("\n")}` : "";
-    return { name: NAME, success: true, data: `已更新${MIX_KIND_LABELS[existing.kind]}「${next.name}」的：${uniqueChanged.join("、")}。${diffText}（正文已常驻本轮系统提示词）${ledgerDigest()}${qualityHints(next, existing.kind, String(existing.id))}` };
+    return { name: NAME, success: true, data: `已更新${MIX_KIND_LABELS[existing.kind]}「${next.name}」的：${uniqueChanged.join("、")}。${diffText}${pasted.summary}（正文已常驻本轮系统提示词）${ledgerDigest()}${qualityHints(next, existing.kind, String(existing.id))}` };
 }
 
 // ── 定点片段编辑 ─────────────────────────────────────
@@ -960,7 +1103,59 @@ function patchOperation(edit: PatchEdit): string | null {
     return null;
 }
 
-export function mixToolPatchMaterial(args: Record<string, unknown>): ToolResult {
+/** 值的大小写法：正文按字、数组按条 */
+function sizeOfValue(value: unknown): string {
+    if (typeof value === "string") return value.trim() ? `${value.length} 字` : "空";
+    if (Array.isArray(value)) return value.length ? `${value.length} 条` : "空";
+    if (value === true) return "开";
+    if (value === false) return "关";
+    if (value === undefined || value === null) return "空";
+    return String(value);
+}
+
+/**
+ * field 指的是哪个框。老写法（英文路径 / openings.0）一个不变，路径认不出来才走
+ * craft-paste 那张框名表——委托词讲【初始认知】、界面讲「对{{user}}的初始认知」、
+ * 小卷讲「认知」，以前这三套词汇之间要模型自己翻译，翻错就吃一次「不是可编辑字段」
+ * 加整张地图重吐，这就是"一下子找不到要改的框"的来处。
+ */
+function resolveEditPath(kind: MixMaterialKind, raw: unknown, material: MixMaterial): { path: FieldPath } | { error: string } {
+    const source = typeof raw === "string" ? raw.trim() : "";
+    if (!source) return { error: "没给 field。中文框名（初始认知 / 开场白2）或字段路径（cognition / openings.1）都收。" };
+    const direct = parseFieldPath(source);
+    if (direct && fieldSpecFor(kind, direct.top)) return { path: direct };
+
+    const match = resolveMixCraftField(kind, source);
+    if (!match.ok) {
+        const list = (match.candidates.length ? match.candidates : match.available)
+            .map((c) => `${String(c.key)}（${c.label}）`).join("、");
+        const head = match.candidates.length
+            ? `「${source}」在这件${MIX_KIND_LABELS[kind]}里对应不止一个框`
+            : `「${source}」不是这件${MIX_KIND_LABELS[kind]}的框`;
+        return { error: `${head}。候选：${list}。照候选原样再发一次即可，不用回读全文、不用列酒柜。` };
+    }
+    const top = String(match.key);
+    if (!fieldSpecFor(kind, top)) return { error: `「${source}」认成了 ${top}，但 ${top} 不属于${MIX_KIND_LABELS[kind]}。` };
+    const spec = CONTENT_FIELDS.find((item) => item.key === top);
+    if (!spec) return { error: `「${source}」= ${top}，这个字段暂时不可编辑。` };
+
+    const listValue = (material as unknown as Record<string, unknown>)[top];
+    const count = Array.isArray(listValue) ? listValue.length : 0;
+    if (top === "openings" || top === "examples") {
+        if (!count) return { error: `${fieldPathLabel(top)} 目前是空的，先把内容整段贴进来（fromUser / paste），没有第几条可改。` };
+        const wanted = match.index;
+        if (wanted === undefined) {
+            const options = Array.from({ length: count }, (_, i) => `${top}.${i}`).join(" / ");
+            return { error: `${fieldPathLabel(top)} 有 ${count} 条，要说改第几条：${options}（或写「${fieldPathLabel(top)}1」这样带序号）。` };
+        }
+        if (wanted < 0 || wanted >= count) return { error: `${fieldPathLabel(top)}只有 ${count} 条，第 ${wanted + 1} 条不存在。` };
+        const segments = top === "examples" ? [String(wanted), "text"] : [String(wanted)];
+        return { path: { top, segments, label: [top, ...segments].join(".") } };
+    }
+    return { path: { top, segments: [], label: top } };
+}
+
+export function mixToolPatchMaterial(args: Record<string, unknown>, ctx?: MixToolTurnContext): ToolResult {
     const NAME = "改材料片段";
     const r = findMaterial(args);
     if (!r.ok) return { name: NAME, success: false, error: r.err };
@@ -969,35 +1164,68 @@ export function mixToolPatchMaterial(args: Record<string, unknown>): ToolResult 
     if (existing.imported) return { name: NAME, success: false, error: "入柜导入的他人作品不可修改（与酒柜界面同规矩）。可以另建一件自己的材料。" };
     if (isSealed(existing)) return { name: NAME, success: false, error: "导入的他人角色卡正文封存，不可修改。" };
 
+    const kind = existing.kind;
+    // 整段成品与定点改动可以同时给：先按成品覆盖所有框，再拿 edits 补刀，仍然一批原子落盘
+    const craft = takeCraftText(args, ctx);
+    const pasted = mergePasteArgs(kind, args, ctx);
+    if (pasted.error) return { name: NAME, success: false, error: pasted.error };
+    const merged = pasted.args;
+
     // 兼容单条写法：直接把 field/find/... 放在参数里；批量写法用 edits:[…]
-    const rawEdits: unknown[] = Array.isArray(args.edits)
-        ? args.edits as unknown[]
-        : (args.field !== undefined ? [args] : []);
-    if (!rawEdits.length) {
-        return { name: NAME, success: false, error: "请传 edits 数组（或单条的 field + 一个操作）。改完不需要回读确认。" };
+    const rawEdits: unknown[] = Array.isArray(merged.edits)
+        ? merged.edits as unknown[]
+        : (merged.field !== undefined ? [merged] : []);
+    if (!rawEdits.length && !craft.raw) {
+        return {
+            name: NAME, success: false,
+            error: "要么给 edits（或单条 field + 一个操作）做定点改，要么整段改：传 fromUser:true 直接取用户这条消息里的成品，或把成品放进 paste。",
+        };
     }
     if (rawEdits.length > 20) return { name: NAME, success: false, error: "一次最多 20 条 edits；多的拆成下一次调用。" };
 
-    const kind = existing.kind;
-    const fieldMap = describeFieldMap(existing);
     // 深拷贝：绝不能就地改到存储层的缓存对象，万一校验失败就脏了内存里的原件
     const next = JSON.parse(JSON.stringify(existing)) as Record<string, unknown>;
     const summary: string[] = [];
+    const touched = new Set<string>();
+
+    if (craft.raw) {
+        const metaLabels: Record<string, string> = { name: "名称", charName: "角色名", hook: "一句话介绍", tags: "标签", cover: "封面图" };
+        for (const key of ["name", "charName", "hook", "tags", "cover"] as const) {
+            if (merged[key] === undefined) continue;
+            const value = key === "tags" ? normalizeMixTags(merged[key]) : key === "cover" ? normalizeCover(merged[key]) : text(merged[key]).trim();
+            if (key === "cover" && typeof value !== "string") continue;
+            if (!value || JSON.stringify((next as Record<string, unknown>)[key]) === JSON.stringify(value)) continue;
+            (next as Record<string, unknown>)[key] = value;
+            touched.add(key);
+            summary.push(`· ${metaLabels[key] ?? key}：改成 ${sizeOfValue(value)}`);
+        }
+        const fieldErr = applyContentFields(next, kind, merged);
+        if (fieldErr) return { name: NAME, success: false, error: `整段成品里有一项落不进这件${MIX_KIND_LABELS[kind]}：${fieldErr}` };
+        for (const spec of CONTENT_FIELDS) {
+            if (!spec.kinds.includes(kind) || merged[spec.key] === undefined) continue;
+            const before = (existing as unknown as Record<string, unknown>)[spec.key];
+            const after = next[spec.key];
+            if (JSON.stringify(before) === JSON.stringify(after)) continue;
+            touched.add(spec.key);
+            summary.push(`· ${spec.key}（${fieldPathLabel(spec.key)}）：${sizeOfValue(before)} → ${sizeOfValue(after)}（整段覆盖）`);
+        }
+    }
 
     for (const [index, raw] of rawEdits.entries()) {
         const edit = (raw && typeof raw === "object" ? raw : {}) as PatchEdit;
         const prefix = `第 ${index + 1} 条`;
         const opError = patchOperation(edit);
-        if (opError) return { name: NAME, success: false, error: `${prefix}：${opError}。\n字段地图：\n${fieldMap}` };
-        const path = parseFieldPath(edit.field);
-        if (!path || !fieldSpecFor(kind, path.top)) {
-            return { name: NAME, success: false, error: `${prefix}：field「${String(edit.field ?? "")}」不是这件${MIX_KIND_LABELS[kind]}可编辑的字段。\n字段地图：\n${fieldMap}` };
+        if (opError) {
+            return { name: NAME, success: false, error: `${prefix}：${opError}。field 请照下面这些路径填：\n${describeFieldMap(existing)}` };
         }
+        const resolvedPath = resolveEditPath(kind, edit.field, existing);
+        if ("error" in resolvedPath) return { name: NAME, success: false, error: `${prefix}：${resolvedPath.error}` };
+        const path = resolvedPath.path;
         const current = readAtPath(next, path);
         const before = typeof current === "string" ? current : "";
         const canStartEmpty = edit.append !== undefined || edit.prepend !== undefined || edit.content !== undefined;
         if (typeof current !== "string" && !canStartEmpty) {
-            return { name: NAME, success: false, error: `${prefix}：${path.label} 不是文本字段（或路径不存在）。只有 append / prepend / content 能往空字段里写。\n字段地图：\n${fieldMap}` };
+            return { name: NAME, success: false, error: `${prefix}：${path.label}（${fieldPathLabel(path.label)}）不是文本字段（或路径不存在）。只有 append / prepend / content 能往空字段里写。` };
         }
 
         let after = before;
@@ -1045,9 +1273,11 @@ export function mixToolPatchMaterial(args: Record<string, unknown>): ToolResult 
         }
 
         if (!writeAtPath(next, path, after)) {
-            return { name: NAME, success: false, error: `${prefix}：写不进 ${path.label}（数组下标越界或路径不存在）。\n字段地图：\n${fieldMap}` };
+            return { name: NAME, success: false, error: `${prefix}：写不进 ${path.label}（${fieldPathLabel(path.top)}）——数组下标越界或路径不存在。` };
         }
-        summary.push(`· ${path.label}：${before.length} → ${after.length} 字（${opLabel}）`);
+        touched.add(path.label);
+        touched.add(path.top);
+        summary.push(`· ${path.label}（${fieldPathLabel(path.label)}）：${before.length} → ${after.length} 字（${opLabel}）`);
     }
 
     if (kind === "character") {
@@ -1065,9 +1295,12 @@ export function mixToolPatchMaterial(args: Record<string, unknown>): ToolResult 
     recordMascotTaskLedger({ scope: "mixmat", kind, id: String(existing.id), name: String(next.name), label: `${MIX_KIND_LABELS[kind]}「${next.name}」` });
     // 定点修改后的材料正文 pin 进常驻板（续期或新增）：接着改不用再读
     pinMixMaterial(existing.id, kind, String(next.name), describeMaterial(next as unknown as MixMaterial));
+    // 回执不再每次倒整张地图：以前一条定点改动要带上 16 行、约 1000 字，
+    // 这些话会作为 tool 回执留在历史里每轮重发，越到后面对话越长越容易在结尾出错。
+    const touchedMap = describeFieldMap(next as unknown as MixMaterial, touched);
     return {
         name: NAME, success: true,
-        data: `已定点修改 ${materialHead(existing)} 的 ${summary.length} 处（原子提交，全部校验通过才落盘）：\n${summary.join("\n")}\n字段地图（改完直接照它接着改，不用回读全文）：\n${describeFieldMap(next as unknown as MixMaterial)}（正文已常驻本轮系统提示词）${ledgerDigest()}${qualityHints(next, kind, String(existing.id))}`,
+        data: `已修改 ${materialHead(existing)} 的 ${summary.length} 处（原子提交，全部校验通过才落盘）：\n${summary.join("\n")}${pasted.summary ? `\n${pasted.summary}` : ""}\n${touchedMap ? `刚动过的框（没动的框一个字符没变）：\n${touchedMap}\n` : ""}接着改直接点名中文框名或字段路径都行；要看整张字段地图用 读取材料 mode:outline。（正文已常驻本轮系统提示词）${ledgerDigest()}${qualityHints(next, kind, String(existing.id))}`,
     };
 }
 

@@ -32,6 +32,41 @@ type PinnedMaterial = {
 /** Map 的迭代顺序 = 插入顺序：最旧在前。重读同一件会 delete+set 续期（LRU）。 */
 const pinnedMaterials = new Map<string, PinnedMaterial>();
 
+/**
+ * 任务级读取记账（和常驻板同生共死，因为 chat-store 每轮开头只调 resetMixMaterialBoard 这一个钩子）。
+ *
+ * 为什么要有它：2026-12-11 真机日志 mascot-diag-20261211-1634.json 里，一轮任务 8 个回合、
+ * 28 次工具调用全是「读取材料」，一次写都没有——第 4~7 回合连着 18 次 mode:"window"+anchor，
+ * 锚点没命中也照样 success，模型分不清"找错了"和"读到了"，就一路换锚点找下去。
+ * 只拦 mode:"full" 的老守卫管不住局部读取，因为循环本来就走的是局部读取。
+ *
+ * 口径：同一件材料一轮最多局部读取（window / fields）2 次，第 3 次直接把整篇挂进常驻板并让她停读；
+ * 字段地图每件材料一轮只随第一次读回执给一次，之后换一行指针（整张地图实测近千字，×28 就是 25K 字符）。
+ */
+const localReads = new Map<string, number>();
+const mapShown = new Set<string>();
+
+/** 同一件材料一轮里允许局部读取几次，超了转整篇常驻 */
+export const MIX_LOCAL_READ_LIMIT = 2;
+
+/** 记一次局部读取，返回这是这件材料的第几次（1 起） */
+export function noteMixLocalRead(id: string): number {
+    const key = String(id || "").trim();
+    if (!key) return 1;
+    const nth = (localReads.get(key) ?? 0) + 1;
+    localReads.set(key, nth);
+    return nth;
+}
+
+/** 这件材料的字段地图本轮第一次给吗？给过就返回 false（调用方改发一行指针） */
+export function noteMixFieldMap(id: string): boolean {
+    const key = String(id || "").trim();
+    if (!key) return true;
+    const fresh = !mapShown.has(key);
+    mapShown.add(key);
+    return fresh;
+}
+
 /** 把材料钉进常驻板。已存在则续期（移到队尾），不存在则新增。超预算时淘汰最旧。 */
 export function pinMixMaterial(id: string, kind: MixMaterialKind, name: string, content: string): { pinned: boolean; evicted: string[] } {
     const evicted: string[] = [];
@@ -57,12 +92,17 @@ export function pinMixMaterial(id: string, kind: MixMaterialKind, name: string, 
 
 /** 从常驻板移除指定材料（删除/不再编辑时调用） */
 export function unpinMixMaterial(id: string): void {
-    pinnedMaterials.delete(String(id || "").trim());
+    const key = String(id || "").trim();
+    pinnedMaterials.delete(key);
+    localReads.delete(key);
+    mapShown.delete(key);
 }
 
-/** 任务开始：清空整块板 */
+/** 任务开始：清空整块板（读取记账与地图去重同样是任务级，跟着一起清） */
 export function resetMixMaterialBoard(): void {
     pinnedMaterials.clear();
+    localReads.clear();
+    mapShown.clear();
 }
 
 /** 生成注入系统提示词的文本。空板返回空串。 */

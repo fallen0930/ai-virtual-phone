@@ -2344,6 +2344,80 @@ span.mix-session-chip {
     flex: 0 0 auto;
 }
 
+/* 贴 AI 成品：表单最上面的一条，展开是一个大粘贴框 + 填进表单。
+   入口常驻可见（动作就发生在这张表单上），展开态才占高度 */
+.mix-paste {
+    margin: 2px 0 14px;
+}
+
+.mix-paste-toggle {
+    width: 100%;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    -webkit-appearance: none;
+    appearance: none;
+    padding: 11px 13px;
+    border-radius: 12px;
+    border: 1px dashed rgba(141, 123, 245, 0.42);
+    background: rgba(141, 123, 245, 0.07);
+    color: var(--mix-violet);
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.mix-paste-toggle:active {
+    transform: scale(0.99);
+    background: rgba(141, 123, 245, 0.16);
+}
+
+.mix-paste-toggle span {
+    flex: 1 1 auto;
+    min-width: 0;
+    text-align: left;
+}
+
+.mix-paste-toggle em {
+    flex: 0 0 auto;
+    font-style: normal;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--mix-faint);
+}
+
+.mix-paste-body {
+    margin-top: 8px;
+    padding: 11px 12px 12px;
+    border-radius: 12px;
+    border: 1px solid rgba(141, 123, 245, 0.2);
+    background: rgba(0, 0, 0, 0.18);
+}
+
+.mix-paste-body .mix-form-note b {
+    color: var(--mix-violet);
+    font-weight: 600;
+}
+
+.mix-paste-actions {
+    margin-top: 9px;
+    display: flex;
+    gap: 8px;
+}
+
+.mix-paste-summary {
+    margin-top: 9px;
+    padding: 9px 11px;
+    border-radius: 10px;
+    background: rgba(126, 217, 154, 0.1);
+    border: 1px solid rgba(126, 217, 154, 0.24);
+    font-size: 11.5px;
+    line-height: 1.7;
+    color: #93d9ab;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
 /* 制作说明弹层：复制按钮 + 委托词原文 */
 .mix-craft-copy {
     margin-top: 12px;

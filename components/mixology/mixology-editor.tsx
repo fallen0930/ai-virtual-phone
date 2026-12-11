@@ -5,7 +5,7 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { BookOpen, FileText, Plus, Trash2 } from "lucide-react";
+import { BookOpen, ClipboardPaste, FileText, Plus, Trash2 } from "lucide-react";
 import type {
     MixCardProfileMode,
     MixCharacterCard,
@@ -20,12 +20,15 @@ import { applyMixFilterRules } from "@/lib/mixology/prose";
 import { createBuiltinChecklist } from "@/lib/mixology/builtin";
 import {
     buildMixCardFreeformText,
+    MIX_CARD_FIELD_KEYS,
     MIX_CARD_PROFILE_FALLBACK,
     MIX_CARD_PROFILE_FIELDS,
     MIX_CARD_WORLD_FALLBACK,
     MIX_CARD_WORLD_FIELDS,
     parseMixCardFreeformText,
+    type MixCardFieldKey,
 } from "@/lib/mixology/card-freeform";
+import { describeMixCraftPaste, parseMixCraftOutput, type MixCraftPasteValues } from "@/lib/mixology/craft-paste";
 import { MixCraftSheet, MixPreviewInline, MixStructureSheet } from "./mixology-preview";
 import { MixConfirm } from "./mixology-shared";
 
@@ -121,6 +124,23 @@ const TEXT_FIELD_COPY: Record<"preface" | "base" | "flavor" | "glass" | "strengt
         label: "输出格式检查",
         placeholder: "系统提示词的最后一节，模型收尾前逐项核对的清单。槽里没装就没有这一段。例：\n每轮回复发出前逐项核对：\n- 正文符合「正文输出要求」。\n- 回复最开头已按「状态栏」的格式输出 [状态栏]...[/状态栏] 块——任何一轮都不能缺。\n- 回复末尾已写 [拍立得]...[/拍立得] 块——任何一轮都不能缺。\n- 已写〔记〕行；该归纳时写〔纳〕，该压核心时写〔核〕。",
     },
+};
+
+/** 各类材料在委托词里那个"正文框"的框名——粘贴示例照它写，与制作说明用词一致 */
+const MIX_KIND_MAIN_BOX: Record<MixMaterialKind, string> = {
+    character: "性格",
+    persona: "用户人设",
+    preface: "序言",
+    base: "扮演总纲",
+    flavor: "文风",
+    glass: "正文输出要求",
+    strength: "最高优先级要求",
+    ticket: "输出契约",
+    garnish: "外观 CSS",
+    encore: "输出契约",
+    checklist: "输出格式检查",
+    filter: "清洗规则",
+    mechanism: "钩子逻辑",
 };
 
 /** 封面统一压到 900px 内的 JPEG dataURL，避免 kv 被大图撑爆 */
@@ -268,6 +288,12 @@ export function MixMaterialEditor({ kind, initial, onSave, onCancel }: EditorPro
         return { badIndexes, result };
     }, [rules, filterSample]);
     const [error, setError] = useState("");
+    // 贴 AI 成品：把「发给 AI 的制作说明」的产出整段贴进来，一次填完下面所有框。
+    // 只改表单 state、不落库——她核对完自己点「保存入柜」。入口常驻在表单最上面，
+    // 因为动作就发生在这里；不做成藏在菜单里的全局导入。
+    const [pasteOpen, setPasteOpen] = useState(false);
+    const [pasteText, setPasteText] = useState("");
+    const [pasteSummary, setPasteSummary] = useState("");
     const [structureOpen, setStructureOpen] = useState(false);
     const [craftOpen, setCraftOpen] = useState(false);
     // 弹层宿主：编辑器自己就在一个可滚动的底部弹层里，mask 的 absolute/inset:0
@@ -337,6 +363,89 @@ export function MixMaterialEditor({ kind, initial, onSave, onCancel }: EditorPro
         setWorldText("");
         setProfileMode("form");
         setModeConfirm(null);
+    };
+
+    /** 九个资料框的写回入口（分框 state 与一框式回拼都要用） */
+    const cardFieldSetters: Record<MixCardFieldKey, (value: string) => void> = {
+        baseInfo: setBaseInfo,
+        personality: setPersonality,
+        appearance: setAppearance,
+        background: setBackground,
+        worldview: setWorldview,
+        cognition: setCognition,
+        relations: setRelations,
+        plot: setPlot,
+        extra: setExtra,
+    };
+
+    /**
+     * 整段成品 → 表单。认出来的字段覆盖，没认出来的保持原样，所以新建和二次编辑都够用。
+     * 一框式的卡不切模式：粘贴先落进九个框，再按 ## 小节回拼两段正文（与切模式同一换算）。
+     */
+    const applyPaste = () => {
+        const result = parseMixCraftOutput(kind, pasteText);
+        const v: MixCraftPasteValues = result.values;
+        if (!result.matched.length) {
+            setPasteSummary(describeMixCraftPaste(result));
+            return;
+        }
+        if (v.name) setName(v.name);
+        if (v.hook) setHook(v.hook);
+        if (v.tags?.length) setTagsText(formatMixTags(v.tags));
+
+        let freeformNote = "";
+        if (isCharacter) {
+            const pasted: Partial<Record<MixCardFieldKey, string>> = {};
+            for (const key of MIX_CARD_FIELD_KEYS) {
+                const value = v[key];
+                if (typeof value === "string" && value.trim()) pasted[key] = value;
+            }
+            const gaveWholeText = profileMode === "freeform" && (v.profileText?.trim() || v.worldText?.trim());
+            if (gaveWholeText) {
+                // 一框式的 JSON 直接给了整段正文：照收，不再从九个框换算
+                if (v.profileText?.trim()) setProfileText(v.profileText);
+                if (v.worldText?.trim()) setWorldText(v.worldText);
+                freeformNote = "（两段正文按贴入的整段收下）";
+            } else {
+                const parsed = profileMode === "freeform" ? parsedFreeform() : null;
+                const base: Partial<Record<MixCardFieldKey, string>> = parsed
+                    ? { ...parsed.profile.values, ...parsed.world.values }
+                    : formValues;
+                const merged = { ...base, ...pasted };
+                for (const key of MIX_CARD_FIELD_KEYS) cardFieldSetters[key](merged[key] ?? "");
+                if (profileMode === "freeform") {
+                    setProfileText(buildMixCardFreeformText(MIX_CARD_PROFILE_FIELDS, merged));
+                    setWorldText(buildMixCardFreeformText(MIX_CARD_WORLD_FIELDS, merged));
+                    freeformNote = "（这张卡是一框式，已按 ## 小节回拼进两段正文）";
+                }
+            }
+            if (v.openings?.length) setOpeningsText(v.openings.join(OPENING_SEPARATOR));
+            if (v.examples?.length) setExamples(v.examples);
+            if (v.canvas) setCanvas(v.canvas);
+        }
+        if (v.content) setContent(v.content);
+        if (kind === "persona" && v.userName) setPersonaUserName(v.userName);
+        if (kind === "ticket") {
+            if (v.contract) setContract(v.contract);
+            if (v.renderHtml) setRenderHtml(v.renderHtml);
+            if (v.previewRaw) setPreviewRaw(v.previewRaw);
+            if (v.vars?.length) setVars(v.vars as MixTicketVar[]);
+        }
+        if (kind === "encore") {
+            if (v.contract) setEncoreContract(v.contract);
+            if (v.renderHtml) setHtml(v.renderHtml);
+            if (v.previewRaw) setEncorePreviewRaw(v.previewRaw);
+        }
+        if (kind === "garnish" && v.css) setCss(v.css);
+        if (kind === "filter" && v.rules?.length) setRules(v.rules);
+        if (kind === "mechanism") {
+            if (v.script) setScript(v.script);
+            if (v.panelHtml) setPanelHtml(v.panelHtml);
+            if (v.connectors) setConnectorsText(v.connectors.join(", "));
+            if (v.trusted !== undefined) setTrusted(v.trusted);
+        }
+        setError("");
+        setPasteSummary(`${describeMixCraftPaste(result)}${freeformNote}`);
     };
 
     const handleSave = () => {
@@ -507,6 +616,38 @@ export function MixMaterialEditor({ kind, initial, onSave, onCancel }: EditorPro
                         <span>发给 AI 的制作说明</span>
                     </button>
                 </div>
+            </div>
+            <div className="mix-paste">
+                <button type="button" className="mix-paste-toggle" onClick={() => setPasteOpen((open) => !open)}>
+                    <ClipboardPaste size={14} />
+                    <span>贴 AI 成品 · 一次填完所有框</span>
+                    <em>{pasteOpen ? "收起" : "展开"}</em>
+                </button>
+                {pasteOpen ? (
+                    <div className="mix-paste-body">
+                        <div className="mix-form-note">
+                            把上面那份制作说明的产出整段贴进来：<b>【框名】分段</b>或<b>注明「要 JSON」拿到的 JSON</b>都认。
+                            认出来的框会被覆盖，没贴的框保持原样；只填表单，仍由你点「保存入柜」。
+                        </div>
+                        <textarea
+                            className="mix-textarea"
+                            data-code="true"
+                            style={{ minHeight: 160 }}
+                            value={pasteText}
+                            onChange={(e) => setPasteText(e.target.value)}
+                            placeholder={isCharacter
+                                ? "例：\n【角色名】林野\n【一句话介绍】…\n【标签】现代都市、暗恋\n【性格】…\n【开场白】…\n---\n…"
+                                : `例：\n【材料名】…\n【一句话介绍】…\n【标签】…\n【${MIX_KIND_MAIN_BOX[kind]}】…`}
+                        />
+                        <div className="mix-paste-actions">
+                            <button type="button" className="mix-pill-btn" onClick={applyPaste} disabled={!pasteText.trim()}>填进表单</button>
+                            {pasteText ? (
+                                <button type="button" className="mix-pill-btn" data-tone="ghost" onClick={() => { setPasteText(""); setPasteSummary(""); }}>清空</button>
+                            ) : null}
+                        </div>
+                        {pasteSummary ? <div className="mix-paste-summary">{pasteSummary}</div> : null}
+                    </div>
+                ) : null}
             </div>
             <Field label={isCharacter ? "角色名" : "名称"} hint="必填">
                 <input className="mix-input" value={name} onChange={(e) => setName(e.target.value)} placeholder={isCharacter ? "角色叫什么，就是提示词里的 {{char}}" : `给这件${MIX_KIND_LABELS[kind]}起个名，方便自己在吧台认出来`} />
